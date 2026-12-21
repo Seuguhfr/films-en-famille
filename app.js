@@ -371,6 +371,8 @@ function applySort() {
                     return (a.runtime || 0) - (b.runtime || 0);
                 case 'long':
                     return (b.runtime || 0) - (a.runtime || 0);
+                case 'random':
+                    return (a._rand ??= Math.random()) - (b._rand ??= Math.random());
                 case 'default':
                 default:
                     return b.id - a.id;
@@ -555,6 +557,7 @@ if (searchInput) {
 function updateModalOpenClass() {
     const isModalOpen = modalOverlay && modalOverlay.classList.contains('open');
     const isAssistantOpen = assistantState && assistantState.isOpen;
+    const y = window.scrollY;
     if (isModalOpen || isAssistantOpen) {
         document.documentElement.classList.add('modal-open');
         document.body.classList.add('modal-open');
@@ -562,6 +565,7 @@ function updateModalOpenClass() {
         document.documentElement.classList.remove('modal-open');
         document.body.classList.remove('modal-open');
     }
+    if (window.scrollY !== y) window.scrollTo(0, y);
 }
 
 function openModalOverlay() {
@@ -1321,6 +1325,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Sort select change
     sortSelect?.addEventListener('change', (e) => {
         state.sortPref = e.target.value;
+        if (state.sortPref === 'random') state.allMovies.forEach(m => { m._rand = Math.random(); });
         const sortLabel = document.getElementById('sort-label-text');
         if (sortLabel && sortSelect.selectedIndex >= 0) {
             sortLabel.textContent = sortSelect.options[sortSelect.selectedIndex].text;
