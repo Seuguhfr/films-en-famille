@@ -81,7 +81,13 @@
                         <span class="selection-title">Ma sélection</span>
                         <span id="selection-count" class="count-badge" aria-live="polite">0</span>
                     </div>
-                    <button id="btn-clear-selection" class="selection-clear-btn" aria-label="Vider ma sélection">Vider</button>
+                    <div class="selection-actions">
+                        <button id="btn-vote-selection" class="selection-vote-btn hidden" aria-label="Voter pour classer ma sélection">
+                            <i data-lucide="trophy" size="14" aria-hidden="true"></i>
+                            <span>Voter</span>
+                        </button>
+                        <button id="btn-clear-selection" class="selection-clear-btn" aria-label="Vider ma sélection">Vider</button>
+                    </div>
                 </div>
                 <div id="selection-row" class="selection-row" role="list"></div>
             </section>
@@ -313,6 +319,60 @@
                             <span>Choisir un autre film</span>
                         </button>
                         <button id="btn-ticket-close" class="btn btn-ghost">
+                            Fermer
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- VOTE / PODIUM MODAL -->
+    <div id="vote-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="vote-modal-title">
+        <div class="modal-content vote-modal-content">
+            <div class="vote-modal-header">
+                <div>
+                    <h2 id="vote-modal-title" class="vote-modal-title">Votant 1</h2>
+                    <p id="vote-modal-subtitle" class="vote-modal-subtitle">Touchez les films dans l'ordre de préférence</p>
+                </div>
+                <button id="btn-vote-close" class="circle-btn" aria-label="Fermer">
+                    <i data-lucide="x" size="16" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <!-- Voting Step -->
+            <div id="vote-step-view" class="vote-step-view">
+                <div id="vote-movie-list" class="vote-movie-list" role="list"></div>
+                <div class="vote-footer">
+                    <button id="btn-vote-reset" class="vote-reset-btn" type="button">Réinitialiser le classement</button>
+                    <div class="vote-footer-buttons">
+                        <button id="btn-vote-next" class="btn btn-secondary" type="button" disabled>
+                            <span>Votant suivant</span>
+                            <i data-lucide="arrow-right" size="16" aria-hidden="true"></i>
+                        </button>
+                        <button id="btn-vote-finish" class="btn btn-primary" type="button" disabled>
+                            <i data-lucide="trophy" size="16" aria-hidden="true"></i>
+                            <span>Terminer</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Results / Podium Step -->
+            <div id="vote-results-view" class="vote-results-view hidden" aria-hidden="true">
+                <div id="vote-podium" class="vote-podium"></div>
+                <div id="vote-ranking-list" class="vote-ranking-list" role="list"></div>
+                <div class="vote-results-actions">
+                    <button id="btn-vote-open-winner" class="btn btn-primary" type="button">
+                        <i data-lucide="info" size="16" aria-hidden="true"></i>
+                        <span>Voir la fiche du #1</span>
+                    </button>
+                    <div class="vote-results-secondary">
+                        <button id="btn-vote-restart" class="btn btn-secondary" type="button">
+                            <i data-lucide="rotate-ccw" size="15" aria-hidden="true"></i>
+                            <span>Nouveau vote</span>
+                        </button>
+                        <button id="btn-vote-results-close" class="btn btn-secondary" type="button">
                             Fermer
                         </button>
                     </div>

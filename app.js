@@ -466,6 +466,9 @@ function renderSelectionShelf() {
         return;
     }
 
+    const voteBtn = document.getElementById('btn-vote-selection');
+    if (voteBtn) voteBtn.classList.toggle('hidden', movies.length < 2);
+
     shelf.classList.remove('hidden');
     if (count) count.textContent = String(movies.length);
     row.innerHTML = '';
@@ -505,6 +508,229 @@ function renderSelectionShelf() {
     });
 
     row.appendChild(frag);
+    if (window.lucide) window.lucide.createIcons();
+}
+
+// ─── Vote / Podium (Borda count on Ma sélection) ──────────────────────────────
+const voteState = {
+    isOpen: false,
+    movies: [],
+    currentRanking: [], // movie IDs ordered from #1 to #N
+    ballots: [],        // array of completed rankings
+    winnerId: null,
+};
+
+function openVoteModal() {
+    const movies = state.selection
+        .map(id => state.allMovies.find(m => Number(m.id) === id))
+        .filter(Boolean);
+    if (movies.length < 2) {
+        showToast('Ajoute au moins 2 films pour voter');
+        return;
+    }
+
+    voteState.isOpen = true;
+    voteState.movies = movies;
+    voteState.currentRanking = [];
+    voteState.ballots = [];
+    voteState.winnerId = null;
+
+    const modal = document.getElementById('vote-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    document.getElementById('vote-step-view')?.classList.remove('hidden');
+    const resultsView = document.getElementById('vote-results-view');
+    if (resultsView) {
+        resultsView.classList.add('hidden');
+        resultsView.setAttribute('aria-hidden', 'true');
+    }
+
+    renderVoteStep();
+    requestAnimationFrame(() => {
+        modal.classList.add('open');
+        updateModalOpenClass();
+    });
+}
+
+function closeVoteModal() {
+    const modal = document.getElementById('vote-modal');
+    if (!modal) return;
+    voteState.isOpen = false;
+    modal.classList.remove('open');
+    updateModalOpenClass();
+    setTimeout(() => {
+        if (!voteState.isOpen) modal.style.display = 'none';
+    }, 300);
+}
+
+function toggleVoteRank(movieId) {
+    const numId = Number(movieId);
+    const idx = voteState.currentRanking.indexOf(numId);
+    if (idx !== -1) {
+        voteState.currentRanking.splice(idx, 1);
+    } else {
+        voteState.currentRanking.push(numId);
+    }
+    renderVoteStep();
+}
+
+function renderVoteStep() {
+    const titleEl = document.getElementById('vote-modal-title');
+    const subEl = document.getElementById('vote-modal-subtitle');
+    const listEl = document.getElementById('vote-movie-list');
+    const nextBtn = document.getElementById('btn-vote-next');
+    const finishBtn = document.getElementById('btn-vote-finish');
+    const resetBtn = document.getElementById('btn-vote-reset');
+    if (!listEl) return;
+
+    const total = voteState.movies.length;
+    const rankedCount = voteState.currentRanking.length;
+    const voterNum = voteState.ballots.length + 1;
+    const isFull = rankedCount === total;
+
+    if (titleEl) titleEl.textContent = `Votant ${voterNum}`;
+    if (subEl) {
+        if (isFull) {
+            subEl.textContent = `Classement complet (${rankedCount}/${total})`;
+        } else if (rankedCount === 0 && voteState.ballots.length > 0) {
+            subEl.textContent = `Classez tous les films, ou terminez (${voteState.ballots.length} vote${voteState.ballots.length > 1 ? 's' : ''})`;
+        } else {
+            subEl.textContent = `Touchez les films par préférence (${rankedCount}/${total})`;
+        }
+    }
+
+    listEl.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    voteState.movies.forEach(m => {
+        const rankIdx = voteState.currentRanking.indexOf(Number(m.id));
+        const isRanked = rankIdx !== -1;
+        const yearStr = (m.release_date || '').split('-')[0];
+        const timeStr = formatRuntime(m.runtime);
+        const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w185${m.poster_path}` : IMG_FALLBACK;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `vote-movie-item${isRanked ? ' is-ranked' : ''}`;
+        btn.setAttribute('role', 'listitem');
+        btn.setAttribute('aria-pressed', isRanked ? 'true' : 'false');
+        btn.innerHTML = `
+            <img class="vote-movie-poster" src="${imgUrl}" alt="${m.title}">
+            <div class="vote-movie-info">
+                <div class="vote-movie-title">${m.title}</div>
+                <div class="vote-movie-meta">${[yearStr, timeStr].filter(Boolean).join(' · ')}</div>
+            </div>
+            <div class="vote-rank-pill">${isRanked ? rankIdx + 1 : ''}</div>
+        `;
+        btn.addEventListener('click', () => toggleVoteRank(m.id));
+        frag.appendChild(btn);
+    });
+    listEl.appendChild(frag);
+
+    if (resetBtn) resetBtn.style.visibility = rankedCount > 0 ? 'visible' : 'hidden';
+    if (nextBtn) nextBtn.disabled = !isFull;
+    if (finishBtn) finishBtn.disabled = !(isFull || (rankedCount === 0 && voteState.ballots.length > 0));
+}
+
+function submitNextVoter() {
+    if (voteState.currentRanking.length !== voteState.movies.length) return;
+    voteState.ballots.push([...voteState.currentRanking]);
+    voteState.currentRanking = [];
+    renderVoteStep();
+    showToast(`Vote ${voteState.ballots.length} enregistré !`);
+}
+
+function finishVoting() {
+    const total = voteState.movies.length;
+    if (voteState.currentRanking.length === total) {
+        voteState.ballots.push([...voteState.currentRanking]);
+        voteState.currentRanking = [];
+    } else if (voteState.currentRanking.length > 0 || voteState.ballots.length === 0) {
+        return;
+    }
+
+    const scores = new Map();
+    const firstPlaceVotes = new Map();
+    voteState.movies.forEach(m => {
+        scores.set(Number(m.id), 0);
+        firstPlaceVotes.set(Number(m.id), 0);
+    });
+
+    voteState.ballots.forEach(ballot => {
+        ballot.forEach((id, idx) => {
+            const pts = total - idx;
+            scores.set(id, (scores.get(id) || 0) + pts);
+            if (idx === 0) firstPlaceVotes.set(id, (firstPlaceVotes.get(id) || 0) + 1);
+        });
+    });
+
+    const ranked = [...voteState.movies].sort((a, b) => {
+        const diff = (scores.get(Number(b.id)) || 0) - (scores.get(Number(a.id)) || 0);
+        if (diff !== 0) return diff;
+        const firstDiff = (firstPlaceVotes.get(Number(b.id)) || 0) - (firstPlaceVotes.get(Number(a.id)) || 0);
+        if (firstDiff !== 0) return firstDiff;
+        const ratingDiff = (b.vote_average || 0) - (a.vote_average || 0);
+        if (ratingDiff !== 0) return ratingDiff;
+        return a.title.localeCompare(b.title);
+    });
+
+    voteState.winnerId = ranked[0]?.id ?? null;
+
+    const titleEl = document.getElementById('vote-modal-title');
+    const subEl = document.getElementById('vote-modal-subtitle');
+    const voterCount = voteState.ballots.length;
+    if (titleEl) titleEl.textContent = 'Podium final';
+    if (subEl) subEl.textContent = `${voterCount} votant${voterCount > 1 ? 's' : ''}`;
+
+    const podiumEl = document.getElementById('vote-podium');
+    if (podiumEl) {
+        podiumEl.innerHTML = '';
+        ranked.slice(0, 3).forEach((m, idx) => {
+            const place = idx + 1;
+            const pts = scores.get(Number(m.id)) || 0;
+            const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : IMG_FALLBACK;
+            const slot = document.createElement('div');
+            slot.className = `podium-slot place-${place}`;
+            slot.innerHTML = `
+                <div class="podium-poster-wrap" title="Voir la fiche">
+                    <img src="${imgUrl}" alt="${m.title}">
+                </div>
+                <div class="podium-title">${m.title}</div>
+                <div class="podium-pts">${pts} pt${pts > 1 ? 's' : ''}</div>
+                <div class="podium-stand">#${place}</div>
+            `;
+            slot.querySelector('.podium-poster-wrap')?.addEventListener('click', () => {
+                closeVoteModal();
+                openModal(m.id);
+            });
+            podiumEl.appendChild(slot);
+        });
+    }
+
+    const rankingListEl = document.getElementById('vote-ranking-list');
+    if (rankingListEl) {
+        rankingListEl.innerHTML = '';
+        const rest = ranked.slice(3);
+        rankingListEl.style.display = rest.length > 0 ? 'flex' : 'none';
+        rest.forEach((m, idx) => {
+            const pts = scores.get(Number(m.id)) || 0;
+            const row = document.createElement('div');
+            row.className = 'vote-rank-row';
+            row.setAttribute('role', 'listitem');
+            row.innerHTML = `
+                <span class="vote-rank-pos">${idx + 4}</span>
+                <span class="vote-rank-title">${m.title}</span>
+                <span class="vote-rank-score">${pts} pt${pts > 1 ? 's' : ''}</span>
+            `;
+            rankingListEl.appendChild(row);
+        });
+    }
+
+    document.getElementById('vote-step-view')?.classList.add('hidden');
+    const resultsView = document.getElementById('vote-results-view');
+    if (resultsView) {
+        resultsView.classList.remove('hidden');
+        resultsView.setAttribute('aria-hidden', 'false');
+    }
     if (window.lucide) window.lucide.createIcons();
 }
 
@@ -731,7 +957,8 @@ if (searchInput) {
 function updateModalOpenClass() {
     const isModalOpen = modalOverlay && modalOverlay.classList.contains('open');
     const isAssistantOpen = assistantState && assistantState.isOpen;
-    const isOpen = Boolean(isModalOpen || isAssistantOpen);
+    const isVoteOpen = voteState && voteState.isOpen;
+    const isOpen = Boolean(isModalOpen || isAssistantOpen || isVoteOpen);
     const wasOpen = document.documentElement.classList.contains('modal-open');
     const main = document.getElementById('main-content');
 
@@ -1519,6 +1746,24 @@ document.addEventListener('DOMContentLoaded', () => {
     // Modal action buttons
     document.getElementById('btn-modal-bookmark')?.addEventListener('click', () => toggleSelection(state.currentOpenId));
     document.getElementById('btn-clear-selection')?.addEventListener('click', clearSelection);
+    document.getElementById('btn-vote-selection')?.addEventListener('click', openVoteModal);
+    document.getElementById('btn-vote-close')?.addEventListener('click', closeVoteModal);
+    document.getElementById('btn-vote-results-close')?.addEventListener('click', closeVoteModal);
+    document.getElementById('btn-vote-reset')?.addEventListener('click', () => {
+        voteState.currentRanking = [];
+        renderVoteStep();
+    });
+    document.getElementById('btn-vote-next')?.addEventListener('click', submitNextVoter);
+    document.getElementById('btn-vote-finish')?.addEventListener('click', finishVoting);
+    document.getElementById('btn-vote-restart')?.addEventListener('click', openVoteModal);
+    document.getElementById('btn-vote-open-winner')?.addEventListener('click', () => {
+        const winnerId = voteState.winnerId;
+        closeVoteModal();
+        if (winnerId) openModal(winnerId);
+    });
+    document.getElementById('vote-modal')?.addEventListener('click', (e) => {
+        if (e.target.id === 'vote-modal') closeVoteModal();
+    });
     document.getElementById('btn-modal-close')?.addEventListener('click', (e) => closeModal(e, true));
     modalOverlay?.addEventListener('click', (e) => closeModal(e, false));
     document.getElementById('btn-watch')?.addEventListener('click', toggleWatchedCurrent);
@@ -1534,7 +1779,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Prevent background scrolling when dragging directly on the backdrop overlays
-    ['modal', 'assistant-modal'].forEach(id => {
+    ['modal', 'assistant-modal', 'vote-modal'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('touchmove', (e) => {
