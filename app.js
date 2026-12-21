@@ -554,36 +554,20 @@ if (searchInput) {
 }
 
 // ─── Modal Implementation ─────────────────────────────────────────────────────
-let scrollLockY = null;
 function updateModalOpenClass() {
     const isModalOpen = modalOverlay && modalOverlay.classList.contains('open');
     const isAssistantOpen = assistantState && assistantState.isOpen;
+    const isOpen = Boolean(isModalOpen || isAssistantOpen);
+    const wasOpen = document.documentElement.classList.contains('modal-open');
     const main = document.getElementById('main-content');
-    if (isModalOpen || isAssistantOpen) {
-        if (scrollLockY === null) {
-            // Freeze the page in place so the scroll position is never lost
-            scrollLockY = window.scrollY;
-            if (main) main.style.transformOrigin = `50% ${scrollLockY + window.innerHeight / 2}px`;
-            document.body.style.position = 'fixed';
-            document.body.style.top = `-${scrollLockY}px`;
-            document.body.style.left = '0';
-            document.body.style.right = '0';
-        }
+
+    if (isOpen && !wasOpen) {
+        if (main) main.style.transformOrigin = `50% ${window.scrollY + window.innerHeight / 2}px`;
         document.documentElement.classList.add('modal-open');
         document.body.classList.add('modal-open');
-    } else {
+    } else if (!isOpen && wasOpen) {
         document.documentElement.classList.remove('modal-open');
         document.body.classList.remove('modal-open');
-        if (scrollLockY !== null) {
-            const y = scrollLockY;
-            scrollLockY = null;
-            document.body.style.position = '';
-            document.body.style.top = '';
-            document.body.style.left = '';
-            document.body.style.right = '';
-            if (main) main.style.transformOrigin = '';
-            window.scrollTo(0, y);
-        }
     }
 }
 
