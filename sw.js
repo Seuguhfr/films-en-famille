@@ -1,4 +1,4 @@
-const CACHE_NAME = 'films-famille-v2.8';
+const CACHE_NAME = 'films-famille-v2.9';
 
 // Assets to pre-cache on install (app shell)
 const PRECACHE_ASSETS = [
@@ -68,7 +68,7 @@ self.addEventListener('fetch', (event) => {
         request.destination === 'script' ||
         request.destination === 'style'
     ) {
-        event.respondWith(staleWhileRevalidate(request));
+        event.respondWith(networkWithCacheFallback(request));
         return;
     }
 
