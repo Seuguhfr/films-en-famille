@@ -73,6 +73,19 @@
         </header>
 
         <main class="container">
+            <!-- Ma sélection (shortlist, expires 1 week after last update) -->
+            <section id="selection-shelf" class="selection-shelf hidden" aria-label="Ma sélection">
+                <div class="selection-header">
+                    <div class="selection-title-group">
+                        <i data-lucide="bookmark" size="16" aria-hidden="true"></i>
+                        <span class="selection-title">Ma sélection</span>
+                        <span id="selection-count" class="count-badge" aria-live="polite">0</span>
+                    </div>
+                    <button id="btn-clear-selection" class="selection-clear-btn" aria-label="Vider ma sélection">Vider</button>
+                </div>
+                <div id="selection-row" class="selection-row" role="list"></div>
+            </section>
+
             <!-- Controls Bar -->
             <div class="section-header" id="controls-bar" role="toolbar" aria-label="Filtres et tri">
                 <div class="header-left">
@@ -135,6 +148,9 @@
         
         <div class="modal-content" id="modal-content-box">
             <div class="modal-actions-top">
+                <button id="btn-modal-bookmark" class="circle-btn" aria-label="Ajouter à ma sélection" title="Ajouter à ma sélection" aria-pressed="false">
+                    <i data-lucide="bookmark" size="16" aria-hidden="true"></i>
+                </button>
                 <button id="btn-modal-close" class="circle-btn" aria-label="Fermer">
                     <i data-lucide="x" aria-hidden="true"></i>
                 </button>

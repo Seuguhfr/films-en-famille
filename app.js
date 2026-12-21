@@ -23,6 +23,29 @@ const Store = {
     },
 };
 
+const SELECTION_KEY = 'maSelection';
+const SELECTION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function loadSelection() {
+    const data = Store.get(SELECTION_KEY, null);
+    if (!data || !Array.isArray(data.ids) || typeof data.updatedAt !== 'number') {
+        return [];
+    }
+    if (Date.now() - data.updatedAt > SELECTION_TTL_MS) {
+        Store.remove(SELECTION_KEY);
+        return [];
+    }
+    return data.ids.map(Number).filter(id => !Number.isNaN(id));
+}
+
+function saveSelection(ids) {
+    if (!ids || ids.length === 0) {
+        Store.remove(SELECTION_KEY);
+        return;
+    }
+    Store.set(SELECTION_KEY, { ids, updatedAt: Date.now() });
+}
+
 const state = {
     allMovies: [],
     currentOpenId: null,
@@ -32,6 +55,7 @@ const state = {
     alwaysShowTitles: Store.get('alwaysShowTitles', false),
     sortPref: Store.get('sortPref', 'default'),
     activeFilter: null,
+    selection: loadSelection(),
 };
 
 // ─── DOM References ───────────────────────────────────────────────────────────
@@ -212,7 +236,22 @@ async function loadMovies() {
     });
 
     state.allMovies = (await Promise.all(promises)).filter(Boolean);
+
+    // Prune any selected movie IDs that no longer exist in the library
+    const validIds = new Set(state.allMovies.map(m => Number(m.id)));
+    const pruned = state.selection.filter(id => validIds.has(id));
+    if (pruned.length !== state.selection.length) {
+        state.selection = pruned;
+        if (pruned.length === 0) {
+            Store.remove(SELECTION_KEY);
+        } else {
+            const existing = Store.get(SELECTION_KEY, null);
+            Store.set(SELECTION_KEY, { ids: pruned, updatedAt: existing?.updatedAt ?? Date.now() });
+        }
+    }
+
     applySort();
+    renderSelectionShelf();
 
     // Trigger migration in background if any entries lacked rich data
     if (needsMigration) {
@@ -307,7 +346,7 @@ function renderGrid() {
         const yearStr = (m.release_date || '').split('-')[0];
 
         card.innerHTML = `
-            ${m.watched ? '<div class="watched-badge" aria-label="Vu"><i data-lucide="check" size="16" stroke-width="3"></i></div>' : ''}
+            ${m.watched ? '<div class="watched-badge" aria-label="Vu"><i data-lucide="check" size="16" stroke-width="3"></i></div>' : (isSelected(m.id) ? '<div class="selection-badge" aria-label="Dans ma sélection"><i data-lucide="bookmark" size="14"></i></div>' : '')}
             ${ratingStr ? `<div class="card-rating" aria-label="Note ${ratingStr}"><i data-lucide="star" fill="currentColor"></i> ${ratingStr}</div>` : ''}
             <img src="${imgUrl}" loading="lazy" alt="${m.title}">
             <div class="card-overlay">
@@ -331,6 +370,141 @@ function renderGrid() {
     });
 
     grid.appendChild(frag);
+    if (window.lucide) window.lucide.createIcons();
+}
+
+// ─── Ma Sélection (1-week shortlist) ─────────────────────────────────────────
+function isSelected(id) {
+    return state.selection.includes(Number(id));
+}
+
+function updateModalBookmarkUI(id) {
+    const btn = document.getElementById('btn-modal-bookmark');
+    if (!btn) return;
+    if (id === null || id === undefined || state.isPreviewMode) {
+        btn.classList.add('hidden');
+        return;
+    }
+    btn.classList.remove('hidden');
+    const selected = isSelected(id);
+    btn.classList.toggle('is-selected', selected);
+    btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    const label = selected ? 'Retirer de ma sélection' : 'Ajouter à ma sélection';
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+}
+
+function updateCardSelectionBadge(id) {
+    const card = document.getElementById(`movie-card-${id}`);
+    if (!card) return;
+    const m = state.allMovies.find(x => Number(x.id) === Number(id));
+    if (!m) return;
+    card.querySelector('.selection-badge')?.remove();
+    if (!m.watched && isSelected(id)) {
+        const badge = document.createElement('div');
+        badge.className = 'selection-badge';
+        badge.setAttribute('aria-label', 'Dans ma sélection');
+        badge.innerHTML = '<i data-lucide="bookmark" size="14"></i>';
+        card.prepend(badge);
+        if (window.lucide) window.lucide.createIcons();
+    }
+}
+
+function toggleSelection(id) {
+    if (id === null || id === undefined) return;
+    const numId = Number(id);
+    if (isSelected(numId)) {
+        state.selection = state.selection.filter(x => x !== numId);
+        showToast('Retiré de ma sélection');
+    } else {
+        state.selection = [numId, ...state.selection];
+        showToast('Ajouté à ma sélection');
+    }
+    saveSelection(state.selection);
+    updateModalBookmarkUI(numId);
+    updateCardSelectionBadge(numId);
+    renderSelectionShelf();
+}
+
+function removeFromSelection(id, { silent = false } = {}) {
+    const numId = Number(id);
+    if (!isSelected(numId)) return false;
+    state.selection = state.selection.filter(x => x !== numId);
+    saveSelection(state.selection);
+    if (Number(state.currentOpenId) === numId) updateModalBookmarkUI(numId);
+    updateCardSelectionBadge(numId);
+    renderSelectionShelf();
+    if (!silent) showToast('Retiré de ma sélection');
+    return true;
+}
+
+function clearSelection() {
+    const prev = [...state.selection];
+    if (prev.length === 0) return;
+    state.selection = [];
+    saveSelection([]);
+    prev.forEach(id => updateCardSelectionBadge(id));
+    if (state.currentOpenId !== null) updateModalBookmarkUI(state.currentOpenId);
+    renderSelectionShelf();
+    showToast('Sélection vidée');
+}
+
+function renderSelectionShelf() {
+    const shelf = document.getElementById('selection-shelf');
+    const row = document.getElementById('selection-row');
+    const count = document.getElementById('selection-count');
+    if (!shelf || !row) return;
+
+    const movies = state.selection
+        .map(id => state.allMovies.find(m => Number(m.id) === id))
+        .filter(Boolean);
+
+    if (movies.length === 0) {
+        shelf.classList.add('hidden');
+        row.innerHTML = '';
+        if (count) count.textContent = '0';
+        return;
+    }
+
+    shelf.classList.remove('hidden');
+    if (count) count.textContent = String(movies.length);
+    row.innerHTML = '';
+
+    const frag = document.createDocumentFragment();
+    movies.forEach(m => {
+        const card = document.createElement('div');
+        card.className = 'selection-card';
+        card.setAttribute('role', 'listitem');
+        card.setAttribute('tabindex', '0');
+        card.setAttribute('aria-label', m.title);
+
+        const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : IMG_FALLBACK;
+        card.innerHTML = `
+            <img src="${imgUrl}" loading="lazy" alt="${m.title}">
+            <button class="selection-card-remove" type="button" aria-label="Retirer ${m.title} de ma sélection" title="Retirer">
+                <i data-lucide="x" size="12" aria-hidden="true"></i>
+            </button>
+            <div class="selection-card-overlay">
+                <div class="selection-card-title">${m.title}</div>
+            </div>
+        `;
+
+        card.querySelector('.selection-card-remove')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            removeFromSelection(m.id);
+        });
+        card.addEventListener('click', () => openModal(m.id));
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openModal(m.id);
+            }
+        });
+
+        frag.appendChild(card);
+    });
+
+    row.appendChild(frag);
     if (window.lucide) window.lucide.createIcons();
 }
 
@@ -732,6 +906,7 @@ function openModal(id) {
     }
 
     updateWatchUI(m.watched);
+    updateModalBookmarkUI(id);
 
     const allocineBtn = document.getElementById('btn-allocine');
     fetchAllocineLink(m.imdb_id, m.title, allocineBtn);
@@ -769,6 +944,7 @@ async function openPreviewModal(tmdbId) {
 
     state.previewMovie = previewObj;
     populateModalData(previewObj);
+    updateModalBookmarkUI(null);
 
     // Show preview actions, hide library actions
     document.getElementById('library-actions')?.classList.add('hidden');
@@ -800,6 +976,9 @@ async function toggleWatchedCurrent() {
 
     const newState = !m.watched;
     m.watched = newState;
+    if (newState && removeFromSelection(state.currentOpenId, { silent: true })) {
+        showToast('Marqué vu et retiré de ma sélection');
+    }
     updateWatchUI(m.watched);
     applySort();
 
@@ -823,6 +1002,7 @@ async function deleteCurrent() {
     }
 
     const idToDelete = state.currentOpenId;
+    removeFromSelection(idToDelete, { silent: true });
     state.allMovies = state.allMovies.filter(m => m.id !== idToDelete);
     applySort();
     closeModal(null, true);
@@ -1337,6 +1517,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Modal action buttons
+    document.getElementById('btn-modal-bookmark')?.addEventListener('click', () => toggleSelection(state.currentOpenId));
+    document.getElementById('btn-clear-selection')?.addEventListener('click', clearSelection);
     document.getElementById('btn-modal-close')?.addEventListener('click', (e) => closeModal(e, true));
     modalOverlay?.addEventListener('click', (e) => closeModal(e, false));
     document.getElementById('btn-watch')?.addEventListener('click', toggleWatchedCurrent);

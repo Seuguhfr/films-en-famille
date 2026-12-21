@@ -325,6 +325,140 @@ body.matrix-mode .movie-card img { filter: grayscale(100%) sepia(100%) hue-rotat
     animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
+.selection-badge {
+    position: absolute; top: 10px; right: 10px;
+    background: var(--accent); color: white;
+    border-radius: 50%; width: 28px; height: 28px;
+    display: flex; align-items: center; justify-content: center;
+    z-index: 5; box-shadow: 0 4px 12px var(--accent-glow);
+    animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+.selection-badge svg { width: 14px; height: 14px; fill: currentColor; }
+
+/* --- MA SÉLECTION SHELF --- */
+.selection-shelf {
+    margin-bottom: 26px;
+    padding: 14px 16px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.selection-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.selection-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-main);
+}
+.selection-title-group svg { color: var(--accent); fill: var(--accent); }
+.selection-title { font-weight: 700; font-size: 1rem; }
+.selection-clear-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-family: var(--font);
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 8px;
+    transition: color 0.2s, background 0.2s;
+}
+.selection-clear-btn:hover {
+    color: var(--text-main);
+    background: rgba(255,255,255,0.08);
+}
+.selection-row {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.16) transparent;
+}
+.selection-row::-webkit-scrollbar { height: 5px; }
+.selection-row::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 99px; }
+.selection-card {
+    position: relative;
+    flex: 0 0 116px;
+    aspect-ratio: 2/3;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #000;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    scroll-snap-align: start;
+    transition: transform 0.22s var(--ease), border-color 0.22s;
+}
+.selection-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+}
+.selection-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+}
+body.matrix-mode .selection-card img { filter: grayscale(100%) sepia(100%) hue-rotate(90deg) contrast(1.2); }
+.selection-card-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.35) 48%, transparent 100%);
+    display: flex;
+    align-items: flex-end;
+    padding: 8px;
+}
+.selection-card-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: white;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+}
+.selection-card-remove {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(0,0,0,0.68);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: white;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    opacity: 0.85;
+    transition: opacity 0.2s, background 0.2s, transform 0.2s;
+}
+.selection-card-remove:hover {
+    opacity: 1;
+    background: var(--accent);
+    border-color: var(--accent);
+    transform: scale(1.08);
+}
+@media (max-width: 640px) {
+    .selection-shelf { padding: 12px 12px 14px; margin-bottom: 20px; }
+    .selection-card { flex-basis: 102px; }
+}
+
 .card-rating {
     position: absolute; top: 10px; left: 10px;
     background: rgba(0,0,0,0.65); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -538,6 +672,17 @@ body.matrix-mode .modal-title { color: var(--accent); text-shadow: 0 0 10px var(
 }
 .circle-btn:hover {
     background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.25); color: white; transform: translateY(-1px);
+}
+.circle-btn.is-selected {
+    background: rgba(244, 63, 94, 0.22);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.circle-btn.is-selected svg { fill: currentColor; }
+.circle-btn.is-selected:hover {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
 }
 
 .modal-actions-top { position: absolute; top: 15px; right: 15px; z-index: 100; display: flex; gap: 10px; }
