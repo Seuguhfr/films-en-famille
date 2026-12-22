@@ -511,171 +511,410 @@ function renderSelectionShelf() {
     if (window.lucide) window.lucide.createIcons();
 }
 
-// ─── Vote / Podium (Borda count on Ma sélection) ──────────────────────────────
+// ─── Vote / Podium (Cinema Card Deck + Weighted Moods on Ma sélection) ────────
 const VOTE_SCALE = [
-    { value: -2, emoji: '⛔', label: 'Non merci (-2)', text: '-2' },
-    { value: -1, emoji: '😕', label: 'Bof (-1)', text: '-1' },
-    { value: 0,  emoji: '😐', label: 'Pourquoi pas (0)', text: '0' },
-    { value: 1,  emoji: '👍', label: 'Chaud (+1)', text: '+1' },
-    { value: 2,  emoji: '🔥', label: 'Trop envie (+2)', text: '+2' },
+    { value: -2, icon: 'ban',         label: 'Non',    desc: 'Pas envie du tout' },
+    { value: -1, icon: 'thumbs-down', label: 'Bof',    desc: 'Plutôt non' },
+    { value: 0,  icon: 'minus',       label: 'Neutre', desc: 'Indifférent' },
+    { value: 1,  icon: 'thumbs-up',   label: 'Chaud',  desc: 'Envie de le voir' },
+    { value: 2,  icon: 'flame',       label: 'Top',    desc: 'Coup de cœur' },
 ];
 
 const formatSignedScore = (n) => (n > 0 ? `+${n}` : `${n}`);
 const scoreToneClass = (n) => (n > 0 ? 'is-pos' : n < 0 ? 'is-neg' : 'is-zero');
 
+let supportsDisplayTransitionCache;
+function canTransitionDisplay() {
+    if (supportsDisplayTransitionCache !== undefined) return supportsDisplayTransitionCache;
+    if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+        return false;
+    }
+    const probe = document.createElement('div');
+    probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = 'none';
+    supportsDisplayTransitionCache = getComputedStyle(probe).display === 'block';
+    probe.remove();
+    return supportsDisplayTransitionCache;
+}
+
+function supportsTopLayerExit() {
+    return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+
+async function closeTopLayerDialog(dialog) {
+    if (!dialog || !dialog.open) return;
+    if (!supportsTopLayerExit()) {
+        dialog.setAttribute('data-closing', '');
+        const animations = dialog.getAnimations({ subtree: true });
+        if (animations.length > 0) {
+            await Promise.race([
+                Promise.allSettled(animations.map((a) => a.finished)),
+                new Promise((r) => setTimeout(r, 400)),
+            ]);
+        }
+        if (!dialog.hasAttribute('data-closing')) return;
+        dialog.removeAttribute('data-closing');
+    }
+    dialog.close();
+}
+
 const voteState = {
-    isOpen: false,
+    view: 'deck', // 'deck' | 'handoff' | 'results'
     movies: [],
+    currentIndex: 0,
     currentScores: {}, // { [movieId]: -2..2 }
     ballots: [],       // array of completed score maps
     winnerId: null,
+    advanceTimer: null,
+    confirmingQuit: false,
 };
+
+function hasActiveVoteProgress() {
+    if (voteState.view === 'results') return false;
+    return voteState.ballots.length > 0 || Object.keys(voteState.currentScores).length > 0;
+}
+
+function setVoteAmbient(movie) {
+    const bg = document.getElementById('vote-ambient-bg');
+    if (!bg) return;
+    const path = movie?.backdrop_path || movie?.poster_path;
+    if (path) {
+        bg.style.backgroundImage = `url('https://image.tmdb.org/t/p/w780${path}')`;
+        bg.classList.add('has-image');
+    } else {
+        bg.style.backgroundImage = '';
+        bg.classList.remove('has-image');
+    }
+}
+
+function showVoteQuitConfirm(show) {
+    const overlay = document.getElementById('vote-quit-confirm');
+    if (!overlay) return;
+    voteState.confirmingQuit = show;
+    overlay.classList.toggle('hidden', !show);
+    overlay.setAttribute('aria-hidden', show ? 'false' : 'true');
+    if (show) {
+        document.getElementById('btn-vote-quit-cancel')?.focus();
+    }
+}
+
+function requestCloseVoteModal() {
+    if (hasActiveVoteProgress() && !voteState.confirmingQuit) {
+        showVoteQuitConfirm(true);
+        return;
+    }
+    forceCloseVoteModal();
+}
+
+function forceCloseVoteModal() {
+    clearTimeout(voteState.advanceTimer);
+    voteState.advanceTimer = null;
+    showVoteQuitConfirm(false);
+    const dialog = document.getElementById('vote-modal');
+    if (dialog && dialog.open) {
+        closeTopLayerDialog(dialog);
+    }
+}
 
 function openVoteModal() {
     const movies = state.selection
         .map(id => state.allMovies.find(m => Number(m.id) === id))
         .filter(Boolean);
     if (movies.length < 2) {
-        showToast('Ajoute au moins 2 films pour voter');
+        showToast('Ajoutez au moins 2 films pour voter');
         return;
     }
 
-    voteState.isOpen = true;
+    clearTimeout(voteState.advanceTimer);
+    voteState.advanceTimer = null;
+    voteState.view = 'deck';
     voteState.movies = movies;
+    voteState.currentIndex = 0;
     voteState.currentScores = {};
     voteState.ballots = [];
     voteState.winnerId = null;
+    showVoteQuitConfirm(false);
 
-    const modal = document.getElementById('vote-modal');
-    if (!modal) return;
-    modal.style.display = 'flex';
-    document.getElementById('vote-step-view')?.classList.remove('hidden');
-    const resultsView = document.getElementById('vote-results-view');
-    if (resultsView) {
-        resultsView.classList.add('hidden');
-        resultsView.setAttribute('aria-hidden', 'true');
-    }
-
-    renderVoteStep();
-    requestAnimationFrame(() => {
-        modal.classList.add('open');
-        updateModalOpenClass();
+    // Pre-hydrate any cached overviews
+    movies.forEach(m => {
+        if (!m.overview || m.overview === 'Pas de description.') {
+            const cached = Store.getCache(m.tmdb_id);
+            if (cached?.overview) m.overview = cached.overview;
+        }
     });
+
+    const dialog = document.getElementById('vote-modal');
+    if (!dialog) return;
+    dialog.removeAttribute('data-closing');
+    renderVoteView();
+    if (!dialog.open) dialog.showModal();
 }
 
-function closeVoteModal() {
-    const modal = document.getElementById('vote-modal');
-    if (!modal) return;
-    voteState.isOpen = false;
-    modal.classList.remove('open');
-    updateModalOpenClass();
-    setTimeout(() => {
-        if (!voteState.isOpen) modal.style.display = 'none';
-    }, 300);
-}
+function renderVoteView(direction = null) {
+    const deckView = document.getElementById('vote-deck-view');
+    const handoffView = document.getElementById('vote-handoff-view');
+    const resultsView = document.getElementById('vote-results-view');
+    const backBtn = document.getElementById('btn-vote-back');
+    const voterPill = document.getElementById('vote-voter-pill');
 
-function setVoteScore(movieId, score) {
-    const numId = Number(movieId);
-    if (voteState.currentScores[numId] === score) {
-        delete voteState.currentScores[numId];
-    } else {
-        voteState.currentScores[numId] = score;
-    }
-    renderVoteStep();
-}
+    deckView?.classList.toggle('hidden', voteState.view !== 'deck');
+    handoffView?.classList.toggle('hidden', voteState.view !== 'handoff');
+    resultsView?.classList.toggle('hidden', voteState.view !== 'results');
 
-function renderVoteStep() {
-    const titleEl = document.getElementById('vote-modal-title');
-    const subEl = document.getElementById('vote-modal-subtitle');
-    const listEl = document.getElementById('vote-movie-list');
-    const nextBtn = document.getElementById('btn-vote-next');
-    const finishBtn = document.getElementById('btn-vote-finish');
-    const resetBtn = document.getElementById('btn-vote-reset');
-    if (!listEl) return;
-
-    const total = voteState.movies.length;
-    const ratedCount = Object.keys(voteState.currentScores).length;
-    const voterNum = voteState.ballots.length + 1;
-    const isFull = ratedCount === total;
-
-    if (titleEl) titleEl.textContent = `Votant ${voterNum}`;
-    if (subEl) {
-        if (isFull) {
-            subEl.textContent = `Toutes les notes sont saisies (${ratedCount}/${total})`;
-        } else if (ratedCount === 0 && voteState.ballots.length > 0) {
-            subEl.textContent = `Notez chaque film, ou terminez (${voteState.ballots.length} vote${voteState.ballots.length > 1 ? 's' : ''})`;
-        } else {
-            subEl.textContent = `Notez votre envie pour chaque film (${ratedCount}/${total})`;
+    const completedCount = voteState.ballots.length;
+    if (voterPill) {
+        const showPill = voteState.view === 'deck' && completedCount > 0;
+        voterPill.classList.toggle('hidden', !showPill);
+        if (showPill) {
+            voterPill.textContent = `${completedCount} vote${completedCount > 1 ? 's' : ''}`;
         }
     }
 
-    listEl.innerHTML = '';
-    const frag = document.createDocumentFragment();
-    voteState.movies.forEach(m => {
-        const numId = Number(m.id);
-        const current = voteState.currentScores[numId];
-        const isRated = current !== undefined;
-        const yearStr = (m.release_date || '').split('-')[0];
-        const timeStr = formatRuntime(m.runtime);
-        const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w185${m.poster_path}` : IMG_FALLBACK;
+    if (backBtn) {
+        backBtn.hidden = !(voteState.view === 'deck' && voteState.currentIndex > 0);
+    }
 
-        const item = document.createElement('div');
-        item.className = `vote-movie-item${isRated ? ' is-rated' : ''}`;
-        item.setAttribute('role', 'listitem');
-        item.innerHTML = `
-            <div class="vote-movie-top">
-                <img class="vote-movie-poster" src="${imgUrl}" alt="${m.title}">
-                <div class="vote-movie-info">
-                    <div class="vote-movie-title">${m.title}</div>
-                    <div class="vote-movie-meta">${[yearStr, timeStr].filter(Boolean).join(' · ')}</div>
-                </div>
-            </div>
-            <div class="vote-score-row" role="group" aria-label="Note pour ${m.title}">
-                ${VOTE_SCALE.map(opt => `
-                    <button type="button" class="vote-score-btn${current === opt.value ? ' is-active' : ''}" data-score="${opt.value}" aria-label="${opt.label}" aria-pressed="${current === opt.value ? 'true' : 'false'}" title="${opt.label}">
-                        <span class="vote-score-emoji" aria-hidden="true">${opt.emoji}</span>
-                        <span class="vote-score-weight">${opt.text}</span>
-                    </button>
-                `).join('')}
-            </div>
-        `;
-        item.querySelectorAll('.vote-score-btn').forEach(btn => {
-            btn.addEventListener('click', () => setVoteScore(numId, Number(btn.dataset.score)));
+    if (voteState.view === 'deck') {
+        renderVoteDeck(direction);
+    } else if (voteState.view === 'handoff') {
+        renderVoteHandoff();
+    } else {
+        renderVoteResults();
+    }
+}
+
+function renderVoteDeck(direction = null) {
+    const movie = voteState.movies[voteState.currentIndex];
+    if (!movie) return;
+
+    const total = voteState.movies.length;
+    const voterNum = voteState.ballots.length + 1;
+    const titleEl = document.getElementById('vote-modal-title');
+    const subEl = document.getElementById('vote-modal-subtitle');
+    if (titleEl) titleEl.textContent = `Votant ${voterNum}`;
+    if (subEl) subEl.textContent = `Film ${voteState.currentIndex + 1} sur ${total}`;
+
+    setVoteAmbient(movie);
+
+    // Progress bar segments
+    const progressEl = document.getElementById('vote-progress');
+    if (progressEl) {
+        progressEl.innerHTML = '';
+        voteState.movies.forEach((m, idx) => {
+            const rated = voteState.currentScores[Number(m.id)] !== undefined;
+            const seg = document.createElement('button');
+            seg.type = 'button';
+            seg.className = `vote-progress-seg${idx === voteState.currentIndex ? ' is-current' : ''}${rated ? ' is-done' : ''}`;
+            seg.setAttribute('aria-label', `Aller au film ${idx + 1} : ${m.title}`);
+            seg.innerHTML = '<span class="vote-progress-bar"></span>';
+            seg.addEventListener('click', () => {
+                if (idx === voteState.currentIndex) return;
+                clearTimeout(voteState.advanceTimer);
+                const dir = idx > voteState.currentIndex ? 'next' : 'prev';
+                voteState.currentIndex = idx;
+                renderVoteView(dir);
+            });
+            progressEl.appendChild(seg);
         });
-        frag.appendChild(item);
-    });
-    listEl.appendChild(frag);
+    }
 
-    if (resetBtn) resetBtn.style.visibility = ratedCount > 0 ? 'visible' : 'hidden';
-    if (nextBtn) nextBtn.disabled = !isFull;
-    if (finishBtn) finishBtn.disabled = !(isFull || (ratedCount === 0 && voteState.ballots.length > 0));
+    // Card content & directional entrance
+    const cardEl = document.getElementById('vote-card');
+    if (cardEl && direction) {
+        cardEl.classList.remove('is-entering-next', 'is-entering-prev');
+        void cardEl.offsetWidth;
+        cardEl.classList.add(direction === 'prev' ? 'is-entering-prev' : 'is-entering-next');
+    }
+
+    const imgEl = document.getElementById('vote-card-img');
+    if (imgEl) {
+        const imgPath = movie.backdrop_path || movie.poster_path;
+        imgEl.src = imgPath ? `https://image.tmdb.org/t/p/w780${imgPath}` : IMG_FALLBACK;
+        imgEl.alt = movie.title;
+    }
+
+    const genresEl = document.getElementById('vote-card-genres');
+    if (genresEl) {
+        const genres = (movie.genres || []).map(g => (typeof g === 'string' ? g : g.name)).filter(Boolean).slice(0, 3);
+        genresEl.textContent = genres.join(' · ');
+    }
+
+    const cardTitleEl = document.getElementById('vote-card-title');
+    if (cardTitleEl) cardTitleEl.textContent = movie.title;
+
+    const metaEl = document.getElementById('vote-card-meta');
+    if (metaEl) {
+        const parts = [];
+        const yearStr = (movie.release_date || '').split('-')[0];
+        const timeStr = formatRuntime(movie.runtime);
+        if (movie.vote_average) {
+            parts.push(`<span class="meta-star"><i data-lucide="star" size="13" fill="currentColor" aria-hidden="true"></i>${movie.vote_average.toFixed(1)}</span>`);
+        }
+        if (yearStr) parts.push(`<span>${yearStr}</span>`);
+        if (timeStr) parts.push(`<span>${timeStr}</span>`);
+        if (movie.director && movie.director !== 'Inconnu') parts.push(`<span>${movie.director}</span>`);
+        metaEl.innerHTML = parts.join('<span class="meta-dot" aria-hidden="true"></span>');
+    }
+
+    const synopsisBtn = document.getElementById('vote-card-synopsis');
+    if (synopsisBtn) {
+        synopsisBtn.classList.remove('is-expanded');
+        synopsisBtn.setAttribute('aria-expanded', 'false');
+        const renderSynopsisText = (text) => {
+            const clean = text && text !== 'Pas de description.' ? text : 'Aucun résumé disponible.';
+            const isLong = clean.length > 155;
+            synopsisBtn.innerHTML = `<span class="vote-card-synopsis-text">${clean}</span>${isLong ? '<span class="vote-card-synopsis-hint">Toucher pour lire la suite</span>' : ''}`;
+        };
+
+        if (movie.overview && movie.overview !== 'Pas de description.') {
+            renderSynopsisText(movie.overview);
+        } else {
+            synopsisBtn.innerHTML = '<span class="vote-card-synopsis-text">Chargement du résumé…</span>';
+            const expectedId = movie.id;
+            fetchTMDB(`movie/${movie.tmdb_id}`).then(data => {
+                if (data?.overview) {
+                    movie.overview = data.overview;
+                    const existingCache = Store.getCache(movie.tmdb_id) || {};
+                    Store.setCache(movie.tmdb_id, { ...existingCache, overview: data.overview });
+                }
+                if (voteState.view === 'deck' && voteState.movies[voteState.currentIndex]?.id === expectedId) {
+                    renderSynopsisText(movie.overview);
+                }
+            }).catch(() => {
+                if (voteState.view === 'deck' && voteState.movies[voteState.currentIndex]?.id === expectedId) {
+                    renderSynopsisText('');
+                }
+            });
+        }
+    }
+
+    // Mood bar buttons
+    const moodBar = document.getElementById('vote-mood-bar');
+    if (moodBar) {
+        const currentScore = voteState.currentScores[Number(movie.id)];
+        moodBar.innerHTML = '';
+        VOTE_SCALE.forEach((opt, i) => {
+            const isActive = currentScore === opt.value;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `vote-mood-btn${isActive ? ' is-active' : ''}`;
+            btn.dataset.score = String(opt.value);
+            btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+            btn.setAttribute('aria-label', `${opt.label} : ${opt.desc}`);
+            btn.setAttribute('title', `${opt.desc} (${i + 1})`);
+            btn.innerHTML = `
+                <i data-lucide="${opt.icon}" size="19" aria-hidden="true"></i>
+                <span class="vote-mood-label">${opt.label}</span>
+            `;
+            btn.addEventListener('click', () => handleVoteMoodSelect(opt.value));
+            moodBar.appendChild(btn);
+        });
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+}
+
+function handleVoteMoodSelect(score) {
+    const movie = voteState.movies[voteState.currentIndex];
+    if (!movie) return;
+
+    clearTimeout(voteState.advanceTimer);
+    voteState.currentScores[Number(movie.id)] = score;
+
+    // Immediate visual highlight before stepping
+    document.querySelectorAll('#vote-mood-bar .vote-mood-btn').forEach(btn => {
+        const active = Number(btn.dataset.score) === score;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const delay = prefersReduced ? 0 : 210;
+
+    voteState.advanceTimer = setTimeout(() => {
+        voteState.advanceTimer = null;
+        // Find next unrated movie, or next sequential movie, else go to handoff
+        const total = voteState.movies.length;
+        const allRated = voteState.movies.every(m => voteState.currentScores[Number(m.id)] !== undefined);
+        if (allRated) {
+            voteState.view = 'handoff';
+            renderVoteView();
+        } else if (voteState.currentIndex < total - 1) {
+            voteState.currentIndex += 1;
+            renderVoteView('next');
+        } else {
+            const firstUnrated = voteState.movies.findIndex(m => voteState.currentScores[Number(m.id)] === undefined);
+            voteState.currentIndex = firstUnrated >= 0 ? firstUnrated : 0;
+            renderVoteView('next');
+        }
+    }, delay);
+}
+
+function renderVoteHandoff() {
+    const totalVotersReady = voteState.ballots.length + 1;
+    const titleEl = document.getElementById('vote-modal-title');
+    const subEl = document.getElementById('vote-modal-subtitle');
+    const handoffTitle = document.getElementById('vote-handoff-title');
+    const handoffDesc = document.getElementById('vote-handoff-desc');
+    const nextBtn = document.getElementById('btn-vote-next');
+    const finishBtn = document.getElementById('btn-vote-finish');
+
+    setVoteAmbient(null);
+    if (titleEl) titleEl.textContent = `Votant ${totalVotersReady}`;
+    if (subEl) subEl.textContent = `${totalVotersReady} vote${totalVotersReady > 1 ? 's' : ''} prêt${totalVotersReady > 1 ? 's' : ''}`;
+    if (handoffTitle) handoffTitle.textContent = `Vote ${totalVotersReady} enregistré`;
+    if (handoffDesc) {
+        handoffDesc.textContent = totalVotersReady === 1
+            ? "Passez l'écran à la personne suivante, ou affichez le podium."
+            : `${totalVotersReady} personnes ont voté. Ajoutez un votant ou découvrez le gagnant.`;
+    }
+
+    // Once 2+ people have voted, promote "Voir le podium" as the primary action
+    if (nextBtn && finishBtn) {
+        const promoteFinish = totalVotersReady >= 2;
+        finishBtn.className = `btn ${promoteFinish ? 'btn-primary' : 'btn-secondary'}`;
+        nextBtn.className = `btn ${promoteFinish ? 'btn-secondary' : 'btn-primary'}`;
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+}
+
+function commitCurrentBallot() {
+    if (Object.keys(voteState.currentScores).length === voteState.movies.length) {
+        voteState.ballots.push({ ...voteState.currentScores });
+        voteState.currentScores = {};
+    }
 }
 
 function submitNextVoter() {
-    if (Object.keys(voteState.currentScores).length !== voteState.movies.length) return;
-    voteState.ballots.push({ ...voteState.currentScores });
-    voteState.currentScores = {};
-    renderVoteStep();
-    showToast(`Vote ${voteState.ballots.length} enregistré !`);
+    commitCurrentBallot();
+    voteState.currentIndex = 0;
+    voteState.view = 'deck';
+    renderVoteView('next');
 }
 
 function finishVoting() {
-    const total = voteState.movies.length;
-    const ratedCount = Object.keys(voteState.currentScores).length;
-    if (ratedCount === total) {
-        voteState.ballots.push({ ...voteState.currentScores });
-        voteState.currentScores = {};
-    } else if (ratedCount > 0 || voteState.ballots.length === 0) {
-        return;
-    }
+    commitCurrentBallot();
+    if (voteState.ballots.length === 0) return;
+    voteState.view = 'results';
+    renderVoteView();
+}
 
+function renderVoteResults() {
     const scores = new Map();
     const vetoes = new Map();
+    const negatives = new Map();
+    const goods = new Map();
     const loves = new Map();
+
     voteState.movies.forEach(m => {
         const id = Number(m.id);
         scores.set(id, 0);
         vetoes.set(id, 0);
+        negatives.set(id, 0);
+        goods.set(id, 0);
         loves.set(id, 0);
     });
 
@@ -684,6 +923,8 @@ function finishVoting() {
             const id = Number(rawId);
             scores.set(id, (scores.get(id) || 0) + val);
             if (val === -2) vetoes.set(id, (vetoes.get(id) || 0) + 1);
+            if (val < 0) negatives.set(id, (negatives.get(id) || 0) + 1);
+            if (val === 1) goods.set(id, (goods.get(id) || 0) + 1);
             if (val === 2) loves.set(id, (loves.get(id) || 0) + 1);
         });
     });
@@ -702,64 +943,98 @@ function finishVoting() {
         return a.title.localeCompare(b.title);
     });
 
-    voteState.winnerId = ranked[0]?.id ?? null;
+    const winner = ranked[0];
+    voteState.winnerId = winner?.id ?? null;
+    setVoteAmbient(winner);
 
+    const voterCount = voteState.ballots.length;
     const titleEl = document.getElementById('vote-modal-title');
     const subEl = document.getElementById('vote-modal-subtitle');
-    const voterCount = voteState.ballots.length;
-    if (titleEl) titleEl.textContent = 'Podium final';
-    if (subEl) subEl.textContent = `${voterCount} votant${voterCount > 1 ? 's' : ''}`;
+    if (titleEl) titleEl.textContent = 'Le choix du soir';
+    if (subEl) subEl.textContent = `${voterCount} votant${voterCount > 1 ? 's' : ''} · ${ranked.length} films`;
 
+    // Winner consensus badge
+    const badgeEl = document.getElementById('vote-winner-badge');
+    if (badgeEl && winner) {
+        const winId = Number(winner.id);
+        const winNeg = negatives.get(winId) || 0;
+        const winPos = (goods.get(winId) || 0) + (loves.get(winId) || 0);
+        const winVeto = vetoes.get(winId) || 0;
+        badgeEl.classList.remove('hidden', 'is-split');
+        if (winPos === voterCount) {
+            badgeEl.innerHTML = '<i data-lucide="sparkles" size="14" aria-hidden="true"></i><span>Unanimité</span>';
+        } else if (winNeg === 0) {
+            badgeEl.innerHTML = '<i data-lucide="check-circle-2" size="14" aria-hidden="true"></i><span>Sans opposition</span>';
+        } else if (winVeto > 0) {
+            badgeEl.classList.add('is-split');
+            badgeEl.innerHTML = `<i data-lucide="alert-circle" size="14" aria-hidden="true"></i><span>Choix partagé (${winVeto} non)</span>`;
+        } else {
+            badgeEl.classList.add('is-split');
+            badgeEl.innerHTML = '<i data-lucide="scale" size="14" aria-hidden="true"></i><span>Meilleur compromis</span>';
+        }
+    }
+
+    // Podium (top 2 or 3)
     const podiumEl = document.getElementById('vote-podium');
     if (podiumEl) {
         podiumEl.innerHTML = '';
-        ranked.slice(0, 3).forEach((m, idx) => {
+        const topMovies = ranked.slice(0, 3);
+        podiumEl.classList.toggle('is-duo', topMovies.length === 2);
+        topMovies.forEach((m, idx) => {
             const place = idx + 1;
             const pts = scores.get(Number(m.id)) || 0;
             const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : IMG_FALLBACK;
             const slot = document.createElement('div');
             slot.className = `podium-slot place-${place}`;
             slot.innerHTML = `
-                <div class="podium-poster-wrap" title="Voir la fiche">
+                <button class="podium-poster-btn" type="button" aria-label="Voir la fiche de ${m.title}">
                     <img src="${imgUrl}" alt="${m.title}">
-                </div>
+                </button>
                 <div class="podium-title">${m.title}</div>
                 <div class="podium-pts ${scoreToneClass(pts)}">${formatSignedScore(pts)} pt${Math.abs(pts) > 1 ? 's' : ''}</div>
                 <div class="podium-stand">#${place}</div>
             `;
-            slot.querySelector('.podium-poster-wrap')?.addEventListener('click', () => {
-                closeVoteModal();
+            slot.querySelector('.podium-poster-btn')?.addEventListener('click', () => {
+                forceCloseVoteModal();
                 openModal(m.id);
             });
             podiumEl.appendChild(slot);
         });
     }
 
+    // Full breakdown list (all movies)
     const rankingListEl = document.getElementById('vote-ranking-list');
     if (rankingListEl) {
         rankingListEl.innerHTML = '';
-        const rest = ranked.slice(3);
-        rankingListEl.style.display = rest.length > 0 ? 'flex' : 'none';
-        rest.forEach((m, idx) => {
-            const pts = scores.get(Number(m.id)) || 0;
-            const row = document.createElement('div');
-            row.className = 'vote-rank-row';
-            row.setAttribute('role', 'listitem');
-            row.innerHTML = `
-                <span class="vote-rank-pos">${idx + 4}</span>
-                <span class="vote-rank-title">${m.title}</span>
-                <span class="vote-rank-score ${scoreToneClass(pts)}">${formatSignedScore(pts)} pt${Math.abs(pts) > 1 ? 's' : ''}</span>
+        ranked.forEach((m, idx) => {
+            const id = Number(m.id);
+            const pts = scores.get(id) || 0;
+            const nTop = loves.get(id) || 0;
+            const nUp = goods.get(id) || 0;
+            const nVeto = vetoes.get(id) || 0;
+
+            const chips = [];
+            if (nTop > 0) chips.push(`<span class="vote-mood-chip is-top" title="${nTop} coup${nTop > 1 ? 's' : ''} de cœur"><i data-lucide="flame" size="11" aria-hidden="true"></i>${nTop}</span>`);
+            if (nUp > 0) chips.push(`<span class="vote-mood-chip is-up" title="${nUp} chaud${nUp > 1 ? 's' : ''}"><i data-lucide="thumbs-up" size="11" aria-hidden="true"></i>${nUp}</span>`);
+            if (nVeto > 0) chips.push(`<span class="vote-mood-chip is-veto" title="${nVeto} non"><i data-lucide="ban" size="11" aria-hidden="true"></i>${nVeto}</span>`);
+
+            const li = document.createElement('li');
+            li.innerHTML = `
+                <button type="button" class="vote-rank-row-btn" aria-label="#${idx + 1} ${m.title}, ${formatSignedScore(pts)} points">
+                    <span class="vote-rank-pos">${idx + 1}</span>
+                    <span class="vote-rank-title">${m.title}</span>
+                    <span class="vote-rank-moods">${chips.join('')}</span>
+                    <span class="vote-rank-score ${scoreToneClass(pts)}">${formatSignedScore(pts)}</span>
+                </button>
             `;
-            rankingListEl.appendChild(row);
+            li.querySelector('button')?.addEventListener('click', () => {
+                forceCloseVoteModal();
+                openModal(m.id);
+            });
+            rankingListEl.appendChild(li);
         });
     }
 
-    document.getElementById('vote-step-view')?.classList.add('hidden');
-    const resultsView = document.getElementById('vote-results-view');
-    if (resultsView) {
-        resultsView.classList.remove('hidden');
-        resultsView.setAttribute('aria-hidden', 'false');
-    }
     if (window.lucide) window.lucide.createIcons();
 }
 
@@ -986,8 +1261,7 @@ if (searchInput) {
 function updateModalOpenClass() {
     const isModalOpen = modalOverlay && modalOverlay.classList.contains('open');
     const isAssistantOpen = assistantState && assistantState.isOpen;
-    const isVoteOpen = voteState && voteState.isOpen;
-    const isOpen = Boolean(isModalOpen || isAssistantOpen || isVoteOpen);
+    const isOpen = Boolean(isModalOpen || isAssistantOpen);
     const wasOpen = document.documentElement.classList.contains('modal-open');
     const main = document.getElementById('main-content');
 
@@ -1776,23 +2050,68 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-modal-bookmark')?.addEventListener('click', () => toggleSelection(state.currentOpenId));
     document.getElementById('btn-clear-selection')?.addEventListener('click', clearSelection);
     document.getElementById('btn-vote-selection')?.addEventListener('click', openVoteModal);
-    document.getElementById('btn-vote-close')?.addEventListener('click', closeVoteModal);
-    document.getElementById('btn-vote-results-close')?.addEventListener('click', closeVoteModal);
-    document.getElementById('btn-vote-reset')?.addEventListener('click', () => {
-        voteState.currentScores = {};
-        renderVoteStep();
+    document.getElementById('btn-vote-close')?.addEventListener('click', requestCloseVoteModal);
+    document.getElementById('btn-vote-results-close')?.addEventListener('click', forceCloseVoteModal);
+    document.getElementById('btn-vote-back')?.addEventListener('click', () => {
+        if (voteState.view !== 'deck' || voteState.currentIndex <= 0) return;
+        clearTimeout(voteState.advanceTimer);
+        voteState.currentIndex -= 1;
+        renderVoteView('prev');
+    });
+    document.getElementById('btn-vote-edit-current')?.addEventListener('click', () => {
+        voteState.view = 'deck';
+        voteState.currentIndex = Math.max(0, voteState.movies.length - 1);
+        renderVoteView('prev');
+    });
+    document.getElementById('vote-card-synopsis')?.addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const expanded = btn.classList.toggle('is-expanded');
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        const hint = btn.querySelector('.vote-card-synopsis-hint');
+        if (hint) hint.textContent = expanded ? 'Réduire' : 'Toucher pour lire la suite';
     });
     document.getElementById('btn-vote-next')?.addEventListener('click', submitNextVoter);
     document.getElementById('btn-vote-finish')?.addEventListener('click', finishVoting);
     document.getElementById('btn-vote-restart')?.addEventListener('click', openVoteModal);
     document.getElementById('btn-vote-open-winner')?.addEventListener('click', () => {
         const winnerId = voteState.winnerId;
-        closeVoteModal();
+        forceCloseVoteModal();
         if (winnerId) openModal(winnerId);
     });
-    document.getElementById('vote-modal')?.addEventListener('click', (e) => {
-        if (e.target.id === 'vote-modal') closeVoteModal();
+    document.getElementById('btn-vote-quit-cancel')?.addEventListener('click', () => showVoteQuitConfirm(false));
+    document.getElementById('btn-vote-quit-confirm')?.addEventListener('click', forceCloseVoteModal);
+
+    const voteDialog = document.getElementById('vote-modal');
+    voteDialog?.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        if (voteState.confirmingQuit) {
+            showVoteQuitConfirm(false);
+        } else {
+            requestCloseVoteModal();
+        }
     });
+    voteDialog?.addEventListener('keydown', (e) => {
+        if (!voteDialog.open || voteState.confirmingQuit || voteState.view !== 'deck') return;
+        if (e.key >= '1' && e.key <= '5') {
+            e.preventDefault();
+            const opt = VOTE_SCALE[Number(e.key) - 1];
+            if (opt) handleVoteMoodSelect(opt.value);
+        } else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && voteState.currentIndex > 0) {
+            e.preventDefault();
+            clearTimeout(voteState.advanceTimer);
+            voteState.currentIndex -= 1;
+            renderVoteView('prev');
+        } else if (e.key === 'ArrowRight' && voteState.currentIndex < voteState.movies.length - 1) {
+            const cur = voteState.movies[voteState.currentIndex];
+            if (cur && voteState.currentScores[Number(cur.id)] !== undefined) {
+                e.preventDefault();
+                clearTimeout(voteState.advanceTimer);
+                voteState.currentIndex += 1;
+                renderVoteView('next');
+            }
+        }
+    });
+
     document.getElementById('btn-modal-close')?.addEventListener('click', (e) => closeModal(e, true));
     modalOverlay?.addEventListener('click', (e) => closeModal(e, false));
     document.getElementById('btn-watch')?.addEventListener('click', toggleWatchedCurrent);
@@ -1808,7 +2127,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Prevent background scrolling when dragging directly on the backdrop overlays
-    ['modal', 'assistant-modal', 'vote-modal'].forEach(id => {
+    ['modal', 'assistant-modal'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('touchmove', (e) => {

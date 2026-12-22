@@ -327,44 +327,95 @@
         </div>
     </div>
 
-    <!-- VOTE / PODIUM MODAL -->
-    <div id="vote-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="vote-modal-title">
-        <div class="modal-content vote-modal-content">
-            <div class="vote-modal-header">
-                <div>
-                    <h2 id="vote-modal-title" class="vote-modal-title">Votant 1</h2>
-                    <p id="vote-modal-subtitle" class="vote-modal-subtitle">Notez votre envie pour chaque film</p>
-                </div>
-                <button id="btn-vote-close" class="circle-btn" aria-label="Fermer">
-                    <i data-lucide="x" size="16" aria-hidden="true"></i>
-                </button>
-            </div>
+    <!-- VOTE / PODIUM NATIVE DIALOG -->
+    <dialog id="vote-modal" class="vote-dialog" closedby="closerequest" aria-labelledby="vote-modal-title">
+        <div id="vote-ambient-bg" class="vote-ambient-bg" aria-hidden="true"></div>
 
-            <!-- Voting Step -->
-            <div id="vote-step-view" class="vote-step-view">
-                <div id="vote-movie-list" class="vote-movie-list" role="list"></div>
-                <div class="vote-footer">
-                    <button id="btn-vote-reset" class="vote-reset-btn" type="button">Réinitialiser les notes</button>
-                    <div class="vote-footer-buttons">
-                        <button id="btn-vote-next" class="btn btn-secondary" type="button" disabled>
-                            <span>Votant suivant</span>
-                            <i data-lucide="arrow-right" size="16" aria-hidden="true"></i>
-                        </button>
-                        <button id="btn-vote-finish" class="btn btn-primary" type="button" disabled>
-                            <i data-lucide="trophy" size="16" aria-hidden="true"></i>
-                            <span>Terminer</span>
-                        </button>
+        <div class="vote-shell">
+            <!-- Top Bar -->
+            <header class="vote-topbar">
+                <div class="vote-topbar-left">
+                    <button id="btn-vote-back" class="circle-btn vote-nav-btn" type="button" aria-label="Film précédent">
+                        <i data-lucide="arrow-left" size="16" aria-hidden="true"></i>
+                    </button>
+                    <div class="vote-heading-group">
+                        <h1 id="vote-modal-title" class="vote-modal-title">Votant 1</h1>
+                        <p id="vote-modal-subtitle" class="vote-modal-subtitle">Film 1 sur 2</p>
                     </div>
                 </div>
+                <div class="vote-topbar-right">
+                    <span id="vote-voter-pill" class="vote-voter-pill hidden" aria-live="polite"></span>
+                    <button id="btn-vote-close" class="circle-btn" type="button" aria-label="Fermer">
+                        <i data-lucide="x" size="16" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </header>
+
+            <!-- View 1: Cinema Card Deck -->
+            <div id="vote-deck-view" class="vote-view vote-deck-view">
+                <nav id="vote-progress" class="vote-progress" aria-label="Progression des films"></nav>
+
+                <div id="vote-card-stage" class="vote-card-stage">
+                    <article id="vote-card" class="vote-card">
+                        <div class="vote-card-hero">
+                            <img id="vote-card-img" class="vote-card-img" src="" alt="">
+                            <div class="vote-card-scrim" aria-hidden="true"></div>
+                            <div class="vote-card-hero-content">
+                                <div id="vote-card-genres" class="vote-card-genres"></div>
+                                <h2 id="vote-card-title" class="vote-card-title"></h2>
+                                <div id="vote-card-meta" class="vote-card-meta"></div>
+                            </div>
+                        </div>
+                        <button id="vote-card-synopsis" class="vote-card-synopsis" type="button" aria-expanded="false"></button>
+                    </article>
+                </div>
+
+                <div class="vote-dock">
+                    <p class="vote-dock-prompt" id="vote-dock-prompt">Votre envie pour ce film ?</p>
+                    <div id="vote-mood-bar" class="vote-mood-bar" role="group" aria-labelledby="vote-dock-prompt"></div>
+                </div>
             </div>
 
-            <!-- Results / Podium Step -->
-            <div id="vote-results-view" class="vote-results-view hidden" aria-hidden="true">
-                <div id="vote-podium" class="vote-podium"></div>
-                <div id="vote-ranking-list" class="vote-ranking-list" role="list"></div>
+            <!-- View 2: Pass-the-Phone Handoff -->
+            <div id="vote-handoff-view" class="vote-view vote-handoff-view hidden">
+                <div class="vote-handoff-body">
+                    <div class="vote-handoff-icon" aria-hidden="true">
+                        <i data-lucide="check" size="28"></i>
+                    </div>
+                    <h2 id="vote-handoff-title" class="vote-handoff-title">Vote enregistré</h2>
+                    <p id="vote-handoff-desc" class="vote-handoff-desc">Passez l'écran à la personne suivante, ou affichez le podium.</p>
+                    <button id="btn-vote-edit-current" class="vote-edit-link" type="button">
+                        <i data-lucide="pencil" size="14" aria-hidden="true"></i>
+                        <span>Modifier mon vote</span>
+                    </button>
+                </div>
+
+                <div class="vote-handoff-actions">
+                    <button id="btn-vote-next" class="btn btn-primary" type="button">
+                        <span>Votant suivant</span>
+                        <i data-lucide="arrow-right" size="16" aria-hidden="true"></i>
+                    </button>
+                    <button id="btn-vote-finish" class="btn btn-secondary" type="button">
+                        <i data-lucide="trophy" size="16" aria-hidden="true"></i>
+                        <span>Voir le podium</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- View 3: Results & Podium -->
+            <div id="vote-results-view" class="vote-view vote-results-view hidden">
+                <div class="vote-results-scroll">
+                    <div id="vote-winner-badge" class="vote-winner-badge hidden"></div>
+                    <div id="vote-podium" class="vote-podium"></div>
+                    <div class="vote-breakdown-section">
+                        <h2 class="vote-breakdown-heading">Détail des votes</h2>
+                        <ul id="vote-ranking-list" class="vote-ranking-list" role="list"></ul>
+                    </div>
+                </div>
+
                 <div class="vote-results-actions">
                     <button id="btn-vote-open-winner" class="btn btn-primary" type="button">
-                        <i data-lucide="info" size="16" aria-hidden="true"></i>
+                        <i data-lucide="clapperboard" size="16" aria-hidden="true"></i>
                         <span>Voir la fiche du #1</span>
                     </button>
                     <div class="vote-results-secondary">
@@ -378,8 +429,20 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Inline Quit Confirmation Overlay (does not shift underlying buttons) -->
+            <div id="vote-quit-confirm" class="vote-quit-overlay hidden" aria-hidden="true">
+                <div class="vote-quit-card">
+                    <h2 class="vote-quit-title">Quitter le vote en cours ?</h2>
+                    <p id="vote-quit-desc" class="vote-quit-desc">Les votes déjà enregistrés seront perdus.</p>
+                    <div class="vote-quit-actions">
+                        <button id="btn-vote-quit-confirm" class="btn btn-danger-solid" type="button" aria-describedby="vote-quit-desc">Quitter</button>
+                        <button id="btn-vote-quit-cancel" class="btn btn-primary" type="button" aria-describedby="vote-quit-desc">Continuer</button>
+                    </div>
+                </div>
+            </div>
         </div>
-    </div>
+    </dialog>
 
     <!-- Scripts -->
     <script src="app.js"></script>

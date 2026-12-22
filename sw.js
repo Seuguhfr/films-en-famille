@@ -1,4 +1,4 @@
-const CACHE_NAME = 'films-famille-v3.3';
+const CACHE_NAME = 'films-famille-v3.4';
 
 // Assets to pre-cache on install (app shell)
 const PRECACHE_ASSETS = [
