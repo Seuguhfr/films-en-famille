@@ -669,11 +669,20 @@ function restoreVoteSession(s) {
     return true;
 }
 
+function shuffleMovies(list) {
+    const arr = [...list];
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
 function startFreshVote(movies) {
     clearTimeout(voteState.advanceTimer);
     voteState.advanceTimer = null;
     voteState.view = 'deck';
-    voteState.movies = movies;
+    voteState.movies = shuffleMovies(movies);
     voteState.currentIndex = 0;
     voteState.currentScores = {};
     voteState.ballots = [];
@@ -1070,6 +1079,7 @@ function editLastBallot() {
 
 function startNextVoter() {
     if (voteLocked()) return;
+    voteState.movies = shuffleMovies(voteState.movies);
     voteState.currentScores = {};
     voteState.currentIndex = 0;
     voteState.view = 'deck';
