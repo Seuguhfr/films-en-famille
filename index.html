@@ -84,7 +84,7 @@
                     <div class="selection-actions">
                         <button id="btn-vote-selection" class="selection-vote-btn hidden" aria-label="Voter pour classer ma sélection">
                             <i data-lucide="trophy" size="14" aria-hidden="true"></i>
-                            <span>Voter</span>
+                            <span id="vote-selection-label">Voter</span>
                         </button>
                         <button id="btn-clear-selection" class="selection-clear-btn" aria-label="Vider ma sélection">Vider</button>
                     </div>
@@ -335,7 +335,7 @@
             <!-- Top Bar -->
             <header class="vote-topbar">
                 <div class="vote-topbar-left">
-                    <button id="btn-vote-back" class="circle-btn vote-nav-btn" type="button" aria-label="Film précédent">
+                    <button id="btn-vote-back" class="circle-btn vote-nav-btn" type="button" aria-label="Retour">
                         <i data-lucide="arrow-left" size="16" aria-hidden="true"></i>
                     </button>
                     <div class="vote-heading-group">
@@ -419,25 +419,26 @@
                         <span>Voir la fiche du #1</span>
                     </button>
                     <div class="vote-results-secondary">
-                        <button id="btn-vote-restart" class="btn btn-secondary" type="button">
-                            <i data-lucide="rotate-ccw" size="15" aria-hidden="true"></i>
-                            <span>Nouveau vote</span>
+                        <button id="btn-vote-add-voter" class="btn btn-secondary" type="button">
+                            <i data-lucide="user-plus" size="15" aria-hidden="true"></i>
+                            <span>Ajouter un votant</span>
                         </button>
                         <button id="btn-vote-results-close" class="btn btn-secondary" type="button">
                             Fermer
                         </button>
                     </div>
+                    <button id="btn-vote-reset-all" class="vote-reset-link" type="button">Effacer et recommencer</button>
                 </div>
             </div>
 
-            <!-- Inline Quit Confirmation Overlay (does not shift underlying buttons) -->
-            <div id="vote-quit-confirm" class="vote-quit-overlay hidden" aria-hidden="true">
+            <!-- Inline confirmation overlay (never moves the buttons underneath) -->
+            <div id="vote-quit-confirm" class="vote-quit-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="vote-quit-title" aria-describedby="vote-quit-desc" aria-hidden="true">
                 <div class="vote-quit-card">
-                    <h2 class="vote-quit-title">Quitter le vote en cours ?</h2>
-                    <p id="vote-quit-desc" class="vote-quit-desc">Les votes déjà enregistrés seront perdus.</p>
+                    <h2 id="vote-quit-title" class="vote-quit-title">Confirmer ?</h2>
+                    <p id="vote-quit-desc" class="vote-quit-desc"></p>
                     <div class="vote-quit-actions">
-                        <button id="btn-vote-quit-confirm" class="btn btn-danger-solid" type="button" aria-describedby="vote-quit-desc">Quitter</button>
-                        <button id="btn-vote-quit-cancel" class="btn btn-primary" type="button" aria-describedby="vote-quit-desc">Continuer</button>
+                        <button id="btn-vote-quit-confirm" class="btn btn-danger-solid" type="button">Confirmer</button>
+                        <button id="btn-vote-quit-cancel" class="btn btn-primary" type="button">Annuler</button>
                     </div>
                 </div>
             </div>

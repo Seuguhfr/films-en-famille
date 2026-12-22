@@ -467,7 +467,13 @@ function renderSelectionShelf() {
     }
 
     const voteBtn = document.getElementById('btn-vote-selection');
-    if (voteBtn) voteBtn.classList.toggle('hidden', movies.length < 2);
+    const resumable = hasVoteSession();
+    if (voteBtn) {
+        voteBtn.classList.toggle('hidden', movies.length < 2 && !resumable);
+        const label = document.getElementById('vote-selection-label');
+        if (label) label.textContent = resumable ? 'Reprendre le vote' : 'Voter';
+        voteBtn.setAttribute('aria-label', resumable ? 'Reprendre le vote en cours' : 'Voter pour classer ma sélection');
+    }
 
     shelf.classList.remove('hidden');
     if (count) count.textContent = String(movies.length);
@@ -511,7 +517,9 @@ function renderSelectionShelf() {
     if (window.lucide) window.lucide.createIcons();
 }
 
-// ─── Vote / Podium (Cinema Card Deck + Weighted Moods on Ma sélection) ────────
+// ─── Vote / Podium (card deck + weighted moods on Ma sélection) ───────────────
+// Votes are persisted after every single action, so closing the dialog, a
+// reload, a locked phone or a killed tab never costs the voters their ballots.
 const VOTE_SCALE = [
     { value: -2, icon: 'ban',         label: 'Non',    desc: 'Pas envie du tout' },
     { value: -1, icon: 'thumbs-down', label: 'Bof',    desc: 'Plutôt non' },
@@ -520,8 +528,13 @@ const VOTE_SCALE = [
     { value: 2,  icon: 'flame',       label: 'Top',    desc: 'Coup de cœur' },
 ];
 
+const VOTE_SESSION_KEY = 'maSelectionVote';
+const VOTE_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const VOTE_INPUT_LOCK_MS = 380; // ignores the 2nd tap of a double-tap after a screen change
+
 const formatSignedScore = (n) => (n > 0 ? `+${n}` : `${n}`);
 const scoreToneClass = (n) => (n > 0 ? 'is-pos' : n < 0 ? 'is-neg' : 'is-zero');
+const pluralFr = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 
 let supportsDisplayTransitionCache;
 function canTransitionDisplay() {
@@ -564,18 +577,168 @@ const voteState = {
     view: 'deck', // 'deck' | 'handoff' | 'results'
     movies: [],
     currentIndex: 0,
-    currentScores: {}, // { [movieId]: -2..2 }
-    ballots: [],       // array of completed score maps
+    currentScores: {}, // { [movieId]: -2..2 } for the voter currently voting
+    ballots: [],       // completed ballots, one score map per voter
     winnerId: null,
     advanceTimer: null,
-    confirmingQuit: false,
+    lockUntil: 0,
+    confirm: null,
 };
 
-function hasActiveVoteProgress() {
-    if (voteState.view === 'results') return false;
-    return voteState.ballots.length > 0 || Object.keys(voteState.currentScores).length > 0;
+// ── Persistence ──────────────────────────────────────────────────────────────
+function readVoteSession() {
+    const s = Store.get(VOTE_SESSION_KEY, null);
+    if (!s || s.v !== 1 || !Array.isArray(s.ids) || !Array.isArray(s.ballots) || typeof s.updatedAt !== 'number') {
+        return null;
+    }
+    if (Date.now() - s.updatedAt > VOTE_SESSION_TTL_MS) {
+        Store.remove(VOTE_SESSION_KEY);
+        return null;
+    }
+    return s;
 }
 
+function sessionHasProgress(s) {
+    return Boolean(s) && (
+        s.ballots.length > 0 ||
+        Object.keys(s.currentScores || {}).length > 0 ||
+        s.view === 'results'
+    );
+}
+
+function hasVoteSession() {
+    return sessionHasProgress(readVoteSession());
+}
+
+function saveVoteSession() {
+    if (voteState.movies.length < 2) return;
+    Store.set(VOTE_SESSION_KEY, {
+        v: 1,
+        ids: voteState.movies.map(m => Number(m.id)),
+        view: voteState.view,
+        currentIndex: voteState.currentIndex,
+        currentScores: voteState.currentScores,
+        ballots: voteState.ballots,
+        updatedAt: Date.now(),
+    });
+}
+
+function clearVoteSession() {
+    Store.remove(VOTE_SESSION_KEY);
+}
+
+function allCurrentRated() {
+    return voteState.movies.length > 0 &&
+        voteState.movies.every(m => voteState.currentScores[Number(m.id)] !== undefined);
+}
+
+function commitCurrentBallot() {
+    if (!allCurrentRated()) return false;
+    voteState.ballots.push({ ...voteState.currentScores });
+    voteState.currentScores = {};
+    return true;
+}
+
+// Rebuilds the in-memory vote from a saved session. Movies deleted from the
+// library in the meantime are dropped from every ballot instead of invalidating it.
+function restoreVoteSession(s) {
+    const movies = s.ids
+        .map(id => state.allMovies.find(m => Number(m.id) === Number(id)))
+        .filter(Boolean);
+    if (movies.length < 2) return false;
+
+    const keep = new Set(movies.map(m => Number(m.id)));
+    const clean = (map) => Object.fromEntries(
+        Object.entries(map || {}).filter(([k, v]) => keep.has(Number(k)) && Number.isInteger(v) && v >= -2 && v <= 2)
+    );
+
+    voteState.movies = movies;
+    voteState.ballots = s.ballots.map(clean).filter(b => Object.keys(b).length === movies.length);
+    voteState.currentScores = clean(s.currentScores);
+    voteState.currentIndex = Math.min(Math.max(Number(s.currentIndex) || 0, 0), movies.length - 1);
+    voteState.view = ['deck', 'handoff', 'results'].includes(s.view) ? s.view : 'deck';
+    voteState.winnerId = null;
+
+    if (voteState.view === 'deck' && commitCurrentBallot()) {
+        voteState.view = 'handoff';
+    }
+    if ((voteState.view === 'handoff' || voteState.view === 'results') && voteState.ballots.length === 0) {
+        voteState.view = 'deck';
+        voteState.currentIndex = 0;
+    }
+    return true;
+}
+
+function startFreshVote(movies) {
+    clearTimeout(voteState.advanceTimer);
+    voteState.advanceTimer = null;
+    voteState.view = 'deck';
+    voteState.movies = movies;
+    voteState.currentIndex = 0;
+    voteState.currentScores = {};
+    voteState.ballots = [];
+    voteState.winnerId = null;
+    clearVoteSession();
+
+    movies.forEach(m => {
+        if (!m.overview || m.overview === 'Pas de description.') {
+            const cached = Store.getCache(m.tmdb_id);
+            if (cached?.overview) m.overview = cached.overview;
+        }
+    });
+}
+
+function getSelectionMovies() {
+    return state.selection
+        .map(id => state.allMovies.find(m => Number(m.id) === id))
+        .filter(Boolean);
+}
+
+// ── Input guard ──────────────────────────────────────────────────────────────
+function voteLocked() {
+    return Date.now() < voteState.lockUntil;
+}
+
+// ── Confirmation overlay (non-destructive default = cancel) ──────────────────
+function showVoteConfirm(cfg) {
+    const overlay = document.getElementById('vote-quit-confirm');
+    if (!overlay) return;
+    voteState.confirm = cfg;
+    document.getElementById('vote-quit-title').textContent = cfg.title;
+    document.getElementById('vote-quit-desc').textContent = cfg.desc;
+    document.getElementById('btn-vote-quit-confirm').textContent = cfg.confirmLabel;
+    document.getElementById('btn-vote-quit-cancel').textContent = cfg.cancelLabel || 'Annuler';
+    overlay.classList.remove('hidden');
+    overlay.setAttribute('aria-hidden', 'false');
+    setVoteBackgroundInert(true);
+    // A tap that was aimed at the button underneath must not confirm by accident
+    voteState.lockUntil = Date.now() + VOTE_INPUT_LOCK_MS + 220;
+    document.getElementById('btn-vote-quit-cancel')?.focus();
+}
+
+function hideVoteConfirm() {
+    const overlay = document.getElementById('vote-quit-confirm');
+    voteState.confirm = null;
+    if (!overlay) return;
+    overlay.classList.add('hidden');
+    overlay.setAttribute('aria-hidden', 'true');
+    setVoteBackgroundInert(false);
+}
+
+function setVoteBackgroundInert(on) {
+    document.querySelectorAll('#vote-modal .vote-topbar, #vote-modal .vote-view').forEach(el => { el.inert = on; });
+}
+
+function resolveVoteConfirm(confirmed) {
+    const cfg = voteState.confirm;
+    if (!cfg) return;
+    if (confirmed && voteLocked()) return; // too soon after the box appeared
+    hideVoteConfirm();
+    if (confirmed) cfg.onConfirm?.();
+    else cfg.onCancel?.();
+}
+
+// ── Open / close ─────────────────────────────────────────────────────────────
 function setVoteAmbient(movie) {
     const bg = document.getElementById('vote-ambient-bg');
     if (!bg) return;
@@ -589,91 +752,102 @@ function setVoteAmbient(movie) {
     }
 }
 
-function showVoteQuitConfirm(show) {
-    const overlay = document.getElementById('vote-quit-confirm');
-    if (!overlay) return;
-    voteState.confirmingQuit = show;
-    overlay.classList.toggle('hidden', !show);
-    overlay.setAttribute('aria-hidden', show ? 'false' : 'true');
-    if (show) {
-        document.getElementById('btn-vote-quit-cancel')?.focus();
-    }
-}
-
-function requestCloseVoteModal() {
-    if (hasActiveVoteProgress() && !voteState.confirmingQuit) {
-        showVoteQuitConfirm(true);
-        return;
-    }
-    forceCloseVoteModal();
-}
-
-function forceCloseVoteModal() {
-    clearTimeout(voteState.advanceTimer);
-    voteState.advanceTimer = null;
-    showVoteQuitConfirm(false);
-    const dialog = document.getElementById('vote-modal');
-    if (dialog && dialog.open) {
-        closeTopLayerDialog(dialog);
-    }
-}
-
 function openVoteModal() {
-    const movies = state.selection
-        .map(id => state.allMovies.find(m => Number(m.id) === id))
-        .filter(Boolean);
-    if (movies.length < 2) {
-        showToast('Ajoutez au moins 2 films pour voter');
-        return;
-    }
-
-    clearTimeout(voteState.advanceTimer);
-    voteState.advanceTimer = null;
-    voteState.view = 'deck';
-    voteState.movies = movies;
-    voteState.currentIndex = 0;
-    voteState.currentScores = {};
-    voteState.ballots = [];
-    voteState.winnerId = null;
-    showVoteQuitConfirm(false);
-
-    // Pre-hydrate any cached overviews
-    movies.forEach(m => {
-        if (!m.overview || m.overview === 'Pas de description.') {
-            const cached = Store.getCache(m.tmdb_id);
-            if (cached?.overview) m.overview = cached.overview;
-        }
-    });
-
     const dialog = document.getElementById('vote-modal');
     if (!dialog) return;
+
+    const selectionMovies = getSelectionMovies();
+    const session = readVoteSession();
+    let restored = false;
+    let askWhichOne = false;
+
+    if (sessionHasProgress(session)) {
+        restored = restoreVoteSession(session);
+        if (!restored) clearVoteSession();
+    }
+
+    if (restored) {
+        const sessionIds = new Set(voteState.movies.map(m => Number(m.id)));
+        const sameMovies = selectionMovies.length === sessionIds.size &&
+            selectionMovies.every(m => sessionIds.has(Number(m.id)));
+        askWhichOne = !sameMovies;
+    } else {
+        if (selectionMovies.length < 2) {
+            showToast('Ajoutez au moins 2 films pour voter');
+            return;
+        }
+        startFreshVote(selectionMovies);
+    }
+
+    clearTimeout(voteState.advanceTimer);
+    voteState.advanceTimer = null;
+    hideVoteConfirm();
     dialog.removeAttribute('data-closing');
     renderVoteView();
     if (!dialog.open) dialog.showModal();
+
+    if (askWhichOne) {
+        const n = voteState.ballots.length;
+        showVoteConfirm({
+            title: 'Un vote est déjà en cours',
+            desc: `${pluralFr(n, 'vote enregistré', 'votes enregistrés')} sur ${voteState.movies.length} films. Votre sélection a changé depuis : reprendre ce vote, ou recommencer avec la sélection actuelle ?`,
+            cancelLabel: 'Reprendre',
+            confirmLabel: 'Recommencer',
+            onConfirm: () => {
+                if (selectionMovies.length < 2) {
+                    showToast('Ajoutez au moins 2 films pour voter');
+                    return;
+                }
+                startFreshVote(selectionMovies);
+                renderVoteView();
+            },
+        });
+    }
+}
+
+// Closing is always safe: everything is already saved.
+function closeVoteModal() {
+    clearTimeout(voteState.advanceTimer);
+    voteState.advanceTimer = null;
+    // A rating tapped less than a screen-change ago must still be committed
+    if (voteState.view === 'deck' && allCurrentRated()) {
+        commitCurrentBallot();
+        voteState.view = 'handoff';
+    }
+    hideVoteConfirm();
+    saveVoteSession();
+    const dialog = document.getElementById('vote-modal');
+    if (dialog && dialog.open) closeTopLayerDialog(dialog);
+    renderSelectionShelf();
+}
+
+// ── Rendering ────────────────────────────────────────────────────────────────
+function canGoBackInDeck() {
+    if (voteState.view !== 'deck') return false;
+    if (voteState.currentIndex > 0) return true;
+    return voteState.ballots.length > 0 && Object.keys(voteState.currentScores).length === 0;
 }
 
 function renderVoteView(direction = null) {
-    const deckView = document.getElementById('vote-deck-view');
-    const handoffView = document.getElementById('vote-handoff-view');
-    const resultsView = document.getElementById('vote-results-view');
-    const backBtn = document.getElementById('btn-vote-back');
-    const voterPill = document.getElementById('vote-voter-pill');
-
-    deckView?.classList.toggle('hidden', voteState.view !== 'deck');
-    handoffView?.classList.toggle('hidden', voteState.view !== 'handoff');
-    resultsView?.classList.toggle('hidden', voteState.view !== 'results');
+    voteState.lockUntil = Date.now() + VOTE_INPUT_LOCK_MS;
 
     const completedCount = voteState.ballots.length;
+    document.getElementById('vote-deck-view')?.classList.toggle('hidden', voteState.view !== 'deck');
+    document.getElementById('vote-handoff-view')?.classList.toggle('hidden', voteState.view !== 'handoff');
+    document.getElementById('vote-results-view')?.classList.toggle('hidden', voteState.view !== 'results');
+
+    const voterPill = document.getElementById('vote-voter-pill');
     if (voterPill) {
         const showPill = voteState.view === 'deck' && completedCount > 0;
         voterPill.classList.toggle('hidden', !showPill);
-        if (showPill) {
-            voterPill.textContent = `${completedCount} vote${completedCount > 1 ? 's' : ''}`;
-        }
+        if (showPill) voterPill.textContent = pluralFr(completedCount, 'vote', 'votes');
     }
 
+    const backBtn = document.getElementById('btn-vote-back');
     if (backBtn) {
-        backBtn.hidden = !(voteState.view === 'deck' && voteState.currentIndex > 0);
+        backBtn.hidden = !canGoBackInDeck();
+        const toHandoff = voteState.currentIndex === 0;
+        backBtn.setAttribute('aria-label', toHandoff ? 'Retour au vote enregistré' : 'Film précédent');
     }
 
     if (voteState.view === 'deck') {
@@ -683,6 +857,7 @@ function renderVoteView(direction = null) {
     } else {
         renderVoteResults();
     }
+    saveVoteSession();
 }
 
 function renderVoteDeck(direction = null) {
@@ -698,7 +873,6 @@ function renderVoteDeck(direction = null) {
 
     setVoteAmbient(movie);
 
-    // Progress bar segments
     const progressEl = document.getElementById('vote-progress');
     if (progressEl) {
         progressEl.innerHTML = '';
@@ -707,7 +881,7 @@ function renderVoteDeck(direction = null) {
             const seg = document.createElement('button');
             seg.type = 'button';
             seg.className = `vote-progress-seg${idx === voteState.currentIndex ? ' is-current' : ''}${rated ? ' is-done' : ''}`;
-            seg.setAttribute('aria-label', `Aller au film ${idx + 1} : ${m.title}`);
+            seg.setAttribute('aria-label', `Aller au film ${idx + 1} : ${m.title}${rated ? ' (noté)' : ''}`);
             seg.innerHTML = '<span class="vote-progress-bar"></span>';
             seg.addEventListener('click', () => {
                 if (idx === voteState.currentIndex) return;
@@ -720,7 +894,6 @@ function renderVoteDeck(direction = null) {
         });
     }
 
-    // Card content & directional entrance
     const cardEl = document.getElementById('vote-card');
     if (cardEl && direction) {
         cardEl.classList.remove('is-entering-next', 'is-entering-prev');
@@ -752,9 +925,9 @@ function renderVoteDeck(direction = null) {
         if (movie.vote_average) {
             parts.push(`<span class="meta-star"><i data-lucide="star" size="13" fill="currentColor" aria-hidden="true"></i>${movie.vote_average.toFixed(1)}</span>`);
         }
-        if (yearStr) parts.push(`<span>${yearStr}</span>`);
-        if (timeStr) parts.push(`<span>${timeStr}</span>`);
-        if (movie.director && movie.director !== 'Inconnu') parts.push(`<span>${movie.director}</span>`);
+        if (yearStr) parts.push(`<span>${escapeHtml(yearStr)}</span>`);
+        if (timeStr) parts.push(`<span>${escapeHtml(timeStr)}</span>`);
+        if (movie.director && movie.director !== 'Inconnu') parts.push(`<span>${escapeHtml(movie.director)}</span>`);
         metaEl.innerHTML = parts.join('<span class="meta-dot" aria-hidden="true"></span>');
     }
 
@@ -765,7 +938,7 @@ function renderVoteDeck(direction = null) {
         const renderSynopsisText = (text) => {
             const clean = text && text !== 'Pas de description.' ? text : 'Aucun résumé disponible.';
             const isLong = clean.length > 155;
-            synopsisBtn.innerHTML = `<span class="vote-card-synopsis-text">${clean}</span>${isLong ? '<span class="vote-card-synopsis-hint">Toucher pour lire la suite</span>' : ''}`;
+            synopsisBtn.innerHTML = `<span class="vote-card-synopsis-text">${escapeHtml(clean)}</span>${isLong ? '<span class="vote-card-synopsis-hint">Toucher pour lire la suite</span>' : ''}`;
         };
 
         if (movie.overview && movie.overview !== 'Pas de description.') {
@@ -773,24 +946,20 @@ function renderVoteDeck(direction = null) {
         } else {
             synopsisBtn.innerHTML = '<span class="vote-card-synopsis-text">Chargement du résumé…</span>';
             const expectedId = movie.id;
+            const stillShowing = () => voteState.view === 'deck' && voteState.movies[voteState.currentIndex]?.id === expectedId;
             fetchTMDB(`movie/${movie.tmdb_id}`).then(data => {
                 if (data?.overview) {
                     movie.overview = data.overview;
                     const existingCache = Store.getCache(movie.tmdb_id) || {};
                     Store.setCache(movie.tmdb_id, { ...existingCache, overview: data.overview });
                 }
-                if (voteState.view === 'deck' && voteState.movies[voteState.currentIndex]?.id === expectedId) {
-                    renderSynopsisText(movie.overview);
-                }
+                if (stillShowing()) renderSynopsisText(movie.overview);
             }).catch(() => {
-                if (voteState.view === 'deck' && voteState.movies[voteState.currentIndex]?.id === expectedId) {
-                    renderSynopsisText('');
-                }
+                if (stillShowing()) renderSynopsisText('');
             });
         }
     }
 
-    // Mood bar buttons
     const moodBar = document.getElementById('vote-mood-bar');
     if (moodBar) {
         const currentScore = voteState.currentScores[Number(movie.id)];
@@ -803,7 +972,7 @@ function renderVoteDeck(direction = null) {
             btn.dataset.score = String(opt.value);
             btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
             btn.setAttribute('aria-label', `${opt.label} : ${opt.desc}`);
-            btn.setAttribute('title', `${opt.desc} (${i + 1})`);
+            btn.setAttribute('title', `${opt.desc} (touche ${i + 1})`);
             btn.innerHTML = `
                 <i data-lucide="${opt.icon}" size="19" aria-hidden="true"></i>
                 <span class="vote-mood-label">${opt.label}</span>
@@ -816,14 +985,33 @@ function renderVoteDeck(direction = null) {
     if (window.lucide) window.lucide.createIcons();
 }
 
+function advanceAfterRating() {
+    voteState.advanceTimer = null;
+    if (allCurrentRated()) {
+        commitCurrentBallot();           // ballot is safe the moment it is complete
+        voteState.view = 'handoff';
+        renderVoteView();
+        return;
+    }
+    const total = voteState.movies.length;
+    if (voteState.currentIndex < total - 1) {
+        voteState.currentIndex += 1;
+    } else {
+        const firstUnrated = voteState.movies.findIndex(m => voteState.currentScores[Number(m.id)] === undefined);
+        voteState.currentIndex = firstUnrated >= 0 ? firstUnrated : 0;
+    }
+    renderVoteView('next');
+}
+
 function handleVoteMoodSelect(score) {
+    if (voteLocked() || voteState.view !== 'deck') return;
     const movie = voteState.movies[voteState.currentIndex];
     if (!movie) return;
 
     clearTimeout(voteState.advanceTimer);
     voteState.currentScores[Number(movie.id)] = score;
+    saveVoteSession();
 
-    // Immediate visual highlight before stepping
     document.querySelectorAll('#vote-mood-bar .vote-mood-btn').forEach(btn => {
         const active = Number(btn.dataset.score) === score;
         btn.classList.toggle('is-active', active);
@@ -831,29 +1019,11 @@ function handleVoteMoodSelect(score) {
     });
 
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const delay = prefersReduced ? 0 : 210;
-
-    voteState.advanceTimer = setTimeout(() => {
-        voteState.advanceTimer = null;
-        // Find next unrated movie, or next sequential movie, else go to handoff
-        const total = voteState.movies.length;
-        const allRated = voteState.movies.every(m => voteState.currentScores[Number(m.id)] !== undefined);
-        if (allRated) {
-            voteState.view = 'handoff';
-            renderVoteView();
-        } else if (voteState.currentIndex < total - 1) {
-            voteState.currentIndex += 1;
-            renderVoteView('next');
-        } else {
-            const firstUnrated = voteState.movies.findIndex(m => voteState.currentScores[Number(m.id)] === undefined);
-            voteState.currentIndex = firstUnrated >= 0 ? firstUnrated : 0;
-            renderVoteView('next');
-        }
-    }, delay);
+    voteState.advanceTimer = setTimeout(advanceAfterRating, prefersReduced ? 0 : 210);
 }
 
 function renderVoteHandoff() {
-    const totalVotersReady = voteState.ballots.length + 1;
+    const votes = voteState.ballots.length;
     const titleEl = document.getElementById('vote-modal-title');
     const subEl = document.getElementById('vote-modal-subtitle');
     const handoffTitle = document.getElementById('vote-handoff-title');
@@ -862,46 +1032,73 @@ function renderVoteHandoff() {
     const finishBtn = document.getElementById('btn-vote-finish');
 
     setVoteAmbient(null);
-    if (titleEl) titleEl.textContent = `Votant ${totalVotersReady}`;
-    if (subEl) subEl.textContent = `${totalVotersReady} vote${totalVotersReady > 1 ? 's' : ''} prêt${totalVotersReady > 1 ? 's' : ''}`;
-    if (handoffTitle) handoffTitle.textContent = `Vote ${totalVotersReady} enregistré`;
+    if (titleEl) titleEl.textContent = `Votant ${votes}`;
+    if (subEl) subEl.textContent = `${pluralFr(votes, 'vote enregistré', 'votes enregistrés')}`;
+    if (handoffTitle) handoffTitle.textContent = `Vote ${votes} enregistré`;
     if (handoffDesc) {
-        handoffDesc.textContent = totalVotersReady === 1
+        handoffDesc.textContent = votes === 1
             ? "Passez l'écran à la personne suivante, ou affichez le podium."
-            : `${totalVotersReady} personnes ont voté. Ajoutez un votant ou découvrez le gagnant.`;
+            : `${votes} personnes ont voté. Ajoutez un votant ou découvrez le gagnant.`;
     }
-
-    // Once 2+ people have voted, promote "Voir le podium" as the primary action
     if (nextBtn && finishBtn) {
-        const promoteFinish = totalVotersReady >= 2;
+        const promoteFinish = votes >= 2;
         finishBtn.className = `btn ${promoteFinish ? 'btn-primary' : 'btn-secondary'}`;
         nextBtn.className = `btn ${promoteFinish ? 'btn-secondary' : 'btn-primary'}`;
     }
-
     if (window.lucide) window.lucide.createIcons();
 }
 
-function commitCurrentBallot() {
-    if (Object.keys(voteState.currentScores).length === voteState.movies.length) {
-        voteState.ballots.push({ ...voteState.currentScores });
-        voteState.currentScores = {};
+// ── Navigation actions ───────────────────────────────────────────────────────
+function voteGoBack() {
+    if (!canGoBackInDeck()) return;
+    clearTimeout(voteState.advanceTimer);
+    if (voteState.currentIndex > 0) {
+        voteState.currentIndex -= 1;
+    } else {
+        voteState.view = 'handoff';
     }
+    renderVoteView('prev');
 }
 
-function submitNextVoter() {
-    commitCurrentBallot();
+function editLastBallot() {
+    if (voteLocked() || voteState.ballots.length === 0) return;
+    voteState.currentScores = voteState.ballots.pop();
+    voteState.currentIndex = voteState.movies.length - 1;
+    voteState.view = 'deck';
+    renderVoteView('prev');
+}
+
+function startNextVoter() {
+    if (voteLocked()) return;
+    voteState.currentScores = {};
     voteState.currentIndex = 0;
     voteState.view = 'deck';
     renderVoteView('next');
 }
 
-function finishVoting() {
-    commitCurrentBallot();
-    if (voteState.ballots.length === 0) return;
+function showVotePodium() {
+    if (voteLocked() || voteState.ballots.length === 0) return;
     voteState.view = 'results';
     renderVoteView();
 }
 
+function askResetVote() {
+    if (voteLocked()) return;
+    const n = voteState.ballots.length;
+    showVoteConfirm({
+        title: 'Effacer ce vote ?',
+        desc: `${pluralFr(n, 'vote enregistré', 'votes enregistrés')} et le podium seront supprimés. Cette action est définitive.`,
+        cancelLabel: 'Garder',
+        confirmLabel: 'Effacer',
+        onConfirm: () => {
+            const selectionMovies = getSelectionMovies();
+            startFreshVote(selectionMovies.length >= 2 ? selectionMovies : voteState.movies);
+            renderVoteView();
+        },
+    });
+}
+
+// ── Results ──────────────────────────────────────────────────────────────────
 function renderVoteResults() {
     const scores = new Map();
     const vetoes = new Map();
@@ -921,22 +1118,23 @@ function renderVoteResults() {
     voteState.ballots.forEach(ballot => {
         Object.entries(ballot).forEach(([rawId, val]) => {
             const id = Number(rawId);
-            scores.set(id, (scores.get(id) || 0) + val);
-            if (val === -2) vetoes.set(id, (vetoes.get(id) || 0) + 1);
-            if (val < 0) negatives.set(id, (negatives.get(id) || 0) + 1);
-            if (val === 1) goods.set(id, (goods.get(id) || 0) + 1);
-            if (val === 2) loves.set(id, (loves.get(id) || 0) + 1);
+            if (!scores.has(id)) return;
+            scores.set(id, scores.get(id) + val);
+            if (val === -2) vetoes.set(id, vetoes.get(id) + 1);
+            if (val < 0) negatives.set(id, negatives.get(id) + 1);
+            if (val === 1) goods.set(id, goods.get(id) + 1);
+            if (val === 2) loves.set(id, loves.get(id) + 1);
         });
     });
 
     const ranked = [...voteState.movies].sort((a, b) => {
         const idA = Number(a.id);
         const idB = Number(b.id);
-        const diff = (scores.get(idB) || 0) - (scores.get(idA) || 0);
+        const diff = scores.get(idB) - scores.get(idA);
         if (diff !== 0) return diff;
-        const vetoDiff = (vetoes.get(idA) || 0) - (vetoes.get(idB) || 0);
+        const vetoDiff = vetoes.get(idA) - vetoes.get(idB);
         if (vetoDiff !== 0) return vetoDiff;
-        const loveDiff = (loves.get(idB) || 0) - (loves.get(idA) || 0);
+        const loveDiff = loves.get(idB) - loves.get(idA);
         if (loveDiff !== 0) return loveDiff;
         const ratingDiff = (b.vote_average || 0) - (a.vote_average || 0);
         if (ratingDiff !== 0) return ratingDiff;
@@ -951,17 +1149,21 @@ function renderVoteResults() {
     const titleEl = document.getElementById('vote-modal-title');
     const subEl = document.getElementById('vote-modal-subtitle');
     if (titleEl) titleEl.textContent = 'Le choix du soir';
-    if (subEl) subEl.textContent = `${voterCount} votant${voterCount > 1 ? 's' : ''} · ${ranked.length} films`;
+    if (subEl) subEl.textContent = `${pluralFr(voterCount, 'votant', 'votants')} · ${ranked.length} films`;
 
-    // Winner consensus badge
     const badgeEl = document.getElementById('vote-winner-badge');
     if (badgeEl && winner) {
         const winId = Number(winner.id);
-        const winNeg = negatives.get(winId) || 0;
-        const winPos = (goods.get(winId) || 0) + (loves.get(winId) || 0);
-        const winVeto = vetoes.get(winId) || 0;
+        const winNeg = negatives.get(winId);
+        const winPos = goods.get(winId) + loves.get(winId);
+        const winVeto = vetoes.get(winId);
+        const runnerUp = ranked[1];
+        const tiedOnPoints = runnerUp && scores.get(Number(runnerUp.id)) === scores.get(winId);
         badgeEl.classList.remove('hidden', 'is-split');
-        if (winPos === voterCount) {
+        if (tiedOnPoints) {
+            badgeEl.classList.add('is-split');
+            badgeEl.innerHTML = `<i data-lucide="scale" size="14" aria-hidden="true"></i><span>Égalité de points avec ${escapeHtml(runnerUp.title)}</span>`;
+        } else if (winPos === voterCount) {
             badgeEl.innerHTML = '<i data-lucide="sparkles" size="14" aria-hidden="true"></i><span>Unanimité</span>';
         } else if (winNeg === 0) {
             badgeEl.innerHTML = '<i data-lucide="check-circle-2" size="14" aria-hidden="true"></i><span>Sans opposition</span>';
@@ -974,7 +1176,6 @@ function renderVoteResults() {
         }
     }
 
-    // Podium (top 2 or 3)
     const podiumEl = document.getElementById('vote-podium');
     if (podiumEl) {
         podiumEl.innerHTML = '';
@@ -982,53 +1183,52 @@ function renderVoteResults() {
         podiumEl.classList.toggle('is-duo', topMovies.length === 2);
         topMovies.forEach((m, idx) => {
             const place = idx + 1;
-            const pts = scores.get(Number(m.id)) || 0;
+            const pts = scores.get(Number(m.id));
             const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : IMG_FALLBACK;
             const slot = document.createElement('div');
             slot.className = `podium-slot place-${place}`;
             slot.innerHTML = `
-                <button class="podium-poster-btn" type="button" aria-label="Voir la fiche de ${m.title}">
-                    <img src="${imgUrl}" alt="${m.title}">
+                <button class="podium-poster-btn" type="button" aria-label="Voir la fiche de ${escapeHtml(m.title)}">
+                    <img src="${imgUrl}" alt="${escapeHtml(m.title)}">
                 </button>
-                <div class="podium-title">${m.title}</div>
+                <div class="podium-title">${escapeHtml(m.title)}</div>
                 <div class="podium-pts ${scoreToneClass(pts)}">${formatSignedScore(pts)} pt${Math.abs(pts) > 1 ? 's' : ''}</div>
                 <div class="podium-stand">#${place}</div>
             `;
             slot.querySelector('.podium-poster-btn')?.addEventListener('click', () => {
-                forceCloseVoteModal();
+                closeVoteModal();
                 openModal(m.id);
             });
             podiumEl.appendChild(slot);
         });
     }
 
-    // Full breakdown list (all movies)
     const rankingListEl = document.getElementById('vote-ranking-list');
     if (rankingListEl) {
         rankingListEl.innerHTML = '';
         ranked.forEach((m, idx) => {
             const id = Number(m.id);
-            const pts = scores.get(id) || 0;
-            const nTop = loves.get(id) || 0;
-            const nUp = goods.get(id) || 0;
-            const nVeto = vetoes.get(id) || 0;
+            const pts = scores.get(id);
+            const nTop = loves.get(id);
+            const nUp = goods.get(id);
+            const nVeto = vetoes.get(id);
 
             const chips = [];
-            if (nTop > 0) chips.push(`<span class="vote-mood-chip is-top" title="${nTop} coup${nTop > 1 ? 's' : ''} de cœur"><i data-lucide="flame" size="11" aria-hidden="true"></i>${nTop}</span>`);
-            if (nUp > 0) chips.push(`<span class="vote-mood-chip is-up" title="${nUp} chaud${nUp > 1 ? 's' : ''}"><i data-lucide="thumbs-up" size="11" aria-hidden="true"></i>${nUp}</span>`);
-            if (nVeto > 0) chips.push(`<span class="vote-mood-chip is-veto" title="${nVeto} non"><i data-lucide="ban" size="11" aria-hidden="true"></i>${nVeto}</span>`);
+            if (nTop > 0) chips.push(`<span class="vote-mood-chip is-top" title="${pluralFr(nTop, 'coup de cœur', 'coups de cœur')}"><i data-lucide="flame" size="11" aria-hidden="true"></i>${nTop}</span>`);
+            if (nUp > 0) chips.push(`<span class="vote-mood-chip is-up" title="${pluralFr(nUp, 'chaud', 'chauds')}"><i data-lucide="thumbs-up" size="11" aria-hidden="true"></i>${nUp}</span>`);
+            if (nVeto > 0) chips.push(`<span class="vote-mood-chip is-veto" title="${pluralFr(nVeto, 'non', 'non')}"><i data-lucide="ban" size="11" aria-hidden="true"></i>${nVeto}</span>`);
 
             const li = document.createElement('li');
             li.innerHTML = `
-                <button type="button" class="vote-rank-row-btn" aria-label="#${idx + 1} ${m.title}, ${formatSignedScore(pts)} points">
+                <button type="button" class="vote-rank-row-btn" aria-label="Numéro ${idx + 1} : ${escapeHtml(m.title)}, ${formatSignedScore(pts)} points">
                     <span class="vote-rank-pos">${idx + 1}</span>
-                    <span class="vote-rank-title">${m.title}</span>
+                    <span class="vote-rank-title">${escapeHtml(m.title)}</span>
                     <span class="vote-rank-moods">${chips.join('')}</span>
                     <span class="vote-rank-score ${scoreToneClass(pts)}">${formatSignedScore(pts)}</span>
                 </button>
             `;
             li.querySelector('button')?.addEventListener('click', () => {
-                forceCloseVoteModal();
+                closeVoteModal();
                 openModal(m.id);
             });
             rankingListEl.appendChild(li);
@@ -2050,19 +2250,10 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-modal-bookmark')?.addEventListener('click', () => toggleSelection(state.currentOpenId));
     document.getElementById('btn-clear-selection')?.addEventListener('click', clearSelection);
     document.getElementById('btn-vote-selection')?.addEventListener('click', openVoteModal);
-    document.getElementById('btn-vote-close')?.addEventListener('click', requestCloseVoteModal);
-    document.getElementById('btn-vote-results-close')?.addEventListener('click', forceCloseVoteModal);
-    document.getElementById('btn-vote-back')?.addEventListener('click', () => {
-        if (voteState.view !== 'deck' || voteState.currentIndex <= 0) return;
-        clearTimeout(voteState.advanceTimer);
-        voteState.currentIndex -= 1;
-        renderVoteView('prev');
-    });
-    document.getElementById('btn-vote-edit-current')?.addEventListener('click', () => {
-        voteState.view = 'deck';
-        voteState.currentIndex = Math.max(0, voteState.movies.length - 1);
-        renderVoteView('prev');
-    });
+    document.getElementById('btn-vote-close')?.addEventListener('click', closeVoteModal);
+    document.getElementById('btn-vote-results-close')?.addEventListener('click', closeVoteModal);
+    document.getElementById('btn-vote-back')?.addEventListener('click', voteGoBack);
+    document.getElementById('btn-vote-edit-current')?.addEventListener('click', editLastBallot);
     document.getElementById('vote-card-synopsis')?.addEventListener('click', (e) => {
         const btn = e.currentTarget;
         const expanded = btn.classList.toggle('is-expanded');
@@ -2070,37 +2261,37 @@ document.addEventListener('DOMContentLoaded', () => {
         const hint = btn.querySelector('.vote-card-synopsis-hint');
         if (hint) hint.textContent = expanded ? 'Réduire' : 'Toucher pour lire la suite';
     });
-    document.getElementById('btn-vote-next')?.addEventListener('click', submitNextVoter);
-    document.getElementById('btn-vote-finish')?.addEventListener('click', finishVoting);
-    document.getElementById('btn-vote-restart')?.addEventListener('click', openVoteModal);
+    document.getElementById('btn-vote-next')?.addEventListener('click', startNextVoter);
+    document.getElementById('btn-vote-finish')?.addEventListener('click', showVotePodium);
+    document.getElementById('btn-vote-add-voter')?.addEventListener('click', startNextVoter);
+    document.getElementById('btn-vote-reset-all')?.addEventListener('click', askResetVote);
     document.getElementById('btn-vote-open-winner')?.addEventListener('click', () => {
         const winnerId = voteState.winnerId;
-        forceCloseVoteModal();
+        closeVoteModal();
         if (winnerId) openModal(winnerId);
     });
-    document.getElementById('btn-vote-quit-cancel')?.addEventListener('click', () => showVoteQuitConfirm(false));
-    document.getElementById('btn-vote-quit-confirm')?.addEventListener('click', forceCloseVoteModal);
+    document.getElementById('btn-vote-quit-cancel')?.addEventListener('click', () => resolveVoteConfirm(false));
+    document.getElementById('btn-vote-quit-confirm')?.addEventListener('click', () => resolveVoteConfirm(true));
 
     const voteDialog = document.getElementById('vote-modal');
     voteDialog?.addEventListener('cancel', (e) => {
+        // Esc / back gesture: dismiss an open confirmation first, otherwise close (state is saved)
         e.preventDefault();
-        if (voteState.confirmingQuit) {
-            showVoteQuitConfirm(false);
+        if (voteState.confirm) {
+            resolveVoteConfirm(false);
         } else {
-            requestCloseVoteModal();
+            closeVoteModal();
         }
     });
     voteDialog?.addEventListener('keydown', (e) => {
-        if (!voteDialog.open || voteState.confirmingQuit || voteState.view !== 'deck') return;
+        if (!voteDialog.open || voteState.confirm || voteState.view !== 'deck') return;
         if (e.key >= '1' && e.key <= '5') {
             e.preventDefault();
             const opt = VOTE_SCALE[Number(e.key) - 1];
             if (opt) handleVoteMoodSelect(opt.value);
-        } else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && voteState.currentIndex > 0) {
+        } else if (e.key === 'ArrowLeft' && canGoBackInDeck()) {
             e.preventDefault();
-            clearTimeout(voteState.advanceTimer);
-            voteState.currentIndex -= 1;
-            renderVoteView('prev');
+            voteGoBack();
         } else if (e.key === 'ArrowRight' && voteState.currentIndex < voteState.movies.length - 1) {
             const cur = voteState.movies[voteState.currentIndex];
             if (cur && voteState.currentScores[Number(cur.id)] !== undefined) {
@@ -2110,6 +2301,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderVoteView('next');
             }
         }
+    });
+
+    // Last line of defence: persist when the page is hidden (phone lock, app switch, tab kill)
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden' && voteDialog?.open) saveVoteSession();
+    });
+    window.addEventListener('pagehide', () => {
+        if (voteDialog?.open) saveVoteSession();
     });
 
     document.getElementById('btn-modal-close')?.addEventListener('click', (e) => closeModal(e, true));

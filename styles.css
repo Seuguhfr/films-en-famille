@@ -1135,6 +1135,20 @@ body.matrix-mode .podium-poster-btn img { filter: grayscale(100%) sepia(100%) hu
     display: flex;
     gap: 8px;
 }
+.vote-reset-link {
+    align-self: center;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-family: var(--font);
+    font-size: 0.8rem;
+    cursor: pointer;
+    padding: 8px 12px;
+    min-height: 32px;
+    border-radius: 8px;
+    transition: color 0.18s, background-color 0.18s;
+}
+.vote-reset-link:hover { color: #fca5a5; background: rgba(239, 68, 68, 0.1); }
 
 /* Inline Quit Confirmation Overlay */
 .vote-quit-overlay {
