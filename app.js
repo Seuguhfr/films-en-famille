@@ -512,11 +512,22 @@ function renderSelectionShelf() {
 }
 
 // ─── Vote / Podium (Borda count on Ma sélection) ──────────────────────────────
+const VOTE_SCALE = [
+    { value: -2, emoji: '⛔', label: 'Non merci (-2)', text: '-2' },
+    { value: -1, emoji: '😕', label: 'Bof (-1)', text: '-1' },
+    { value: 0,  emoji: '😐', label: 'Pourquoi pas (0)', text: '0' },
+    { value: 1,  emoji: '👍', label: 'Chaud (+1)', text: '+1' },
+    { value: 2,  emoji: '🔥', label: 'Trop envie (+2)', text: '+2' },
+];
+
+const formatSignedScore = (n) => (n > 0 ? `+${n}` : `${n}`);
+const scoreToneClass = (n) => (n > 0 ? 'is-pos' : n < 0 ? 'is-neg' : 'is-zero');
+
 const voteState = {
     isOpen: false,
     movies: [],
-    currentRanking: [], // movie IDs ordered from #1 to #N
-    ballots: [],        // array of completed rankings
+    currentScores: {}, // { [movieId]: -2..2 }
+    ballots: [],       // array of completed score maps
     winnerId: null,
 };
 
@@ -531,7 +542,7 @@ function openVoteModal() {
 
     voteState.isOpen = true;
     voteState.movies = movies;
-    voteState.currentRanking = [];
+    voteState.currentScores = {};
     voteState.ballots = [];
     voteState.winnerId = null;
 
@@ -563,13 +574,12 @@ function closeVoteModal() {
     }, 300);
 }
 
-function toggleVoteRank(movieId) {
+function setVoteScore(movieId, score) {
     const numId = Number(movieId);
-    const idx = voteState.currentRanking.indexOf(numId);
-    if (idx !== -1) {
-        voteState.currentRanking.splice(idx, 1);
+    if (voteState.currentScores[numId] === score) {
+        delete voteState.currentScores[numId];
     } else {
-        voteState.currentRanking.push(numId);
+        voteState.currentScores[numId] = score;
     }
     renderVoteStep();
 }
@@ -584,90 +594,109 @@ function renderVoteStep() {
     if (!listEl) return;
 
     const total = voteState.movies.length;
-    const rankedCount = voteState.currentRanking.length;
+    const ratedCount = Object.keys(voteState.currentScores).length;
     const voterNum = voteState.ballots.length + 1;
-    const isFull = rankedCount === total;
+    const isFull = ratedCount === total;
 
     if (titleEl) titleEl.textContent = `Votant ${voterNum}`;
     if (subEl) {
         if (isFull) {
-            subEl.textContent = `Classement complet (${rankedCount}/${total})`;
-        } else if (rankedCount === 0 && voteState.ballots.length > 0) {
-            subEl.textContent = `Classez tous les films, ou terminez (${voteState.ballots.length} vote${voteState.ballots.length > 1 ? 's' : ''})`;
+            subEl.textContent = `Toutes les notes sont saisies (${ratedCount}/${total})`;
+        } else if (ratedCount === 0 && voteState.ballots.length > 0) {
+            subEl.textContent = `Notez chaque film, ou terminez (${voteState.ballots.length} vote${voteState.ballots.length > 1 ? 's' : ''})`;
         } else {
-            subEl.textContent = `Touchez les films par préférence (${rankedCount}/${total})`;
+            subEl.textContent = `Notez votre envie pour chaque film (${ratedCount}/${total})`;
         }
     }
 
     listEl.innerHTML = '';
     const frag = document.createDocumentFragment();
     voteState.movies.forEach(m => {
-        const rankIdx = voteState.currentRanking.indexOf(Number(m.id));
-        const isRanked = rankIdx !== -1;
+        const numId = Number(m.id);
+        const current = voteState.currentScores[numId];
+        const isRated = current !== undefined;
         const yearStr = (m.release_date || '').split('-')[0];
         const timeStr = formatRuntime(m.runtime);
         const imgUrl = m.poster_path ? `https://image.tmdb.org/t/p/w185${m.poster_path}` : IMG_FALLBACK;
 
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `vote-movie-item${isRanked ? ' is-ranked' : ''}`;
-        btn.setAttribute('role', 'listitem');
-        btn.setAttribute('aria-pressed', isRanked ? 'true' : 'false');
-        btn.innerHTML = `
-            <img class="vote-movie-poster" src="${imgUrl}" alt="${m.title}">
-            <div class="vote-movie-info">
-                <div class="vote-movie-title">${m.title}</div>
-                <div class="vote-movie-meta">${[yearStr, timeStr].filter(Boolean).join(' · ')}</div>
+        const item = document.createElement('div');
+        item.className = `vote-movie-item${isRated ? ' is-rated' : ''}`;
+        item.setAttribute('role', 'listitem');
+        item.innerHTML = `
+            <div class="vote-movie-top">
+                <img class="vote-movie-poster" src="${imgUrl}" alt="${m.title}">
+                <div class="vote-movie-info">
+                    <div class="vote-movie-title">${m.title}</div>
+                    <div class="vote-movie-meta">${[yearStr, timeStr].filter(Boolean).join(' · ')}</div>
+                </div>
             </div>
-            <div class="vote-rank-pill">${isRanked ? rankIdx + 1 : ''}</div>
+            <div class="vote-score-row" role="group" aria-label="Note pour ${m.title}">
+                ${VOTE_SCALE.map(opt => `
+                    <button type="button" class="vote-score-btn${current === opt.value ? ' is-active' : ''}" data-score="${opt.value}" aria-label="${opt.label}" aria-pressed="${current === opt.value ? 'true' : 'false'}" title="${opt.label}">
+                        <span class="vote-score-emoji" aria-hidden="true">${opt.emoji}</span>
+                        <span class="vote-score-weight">${opt.text}</span>
+                    </button>
+                `).join('')}
+            </div>
         `;
-        btn.addEventListener('click', () => toggleVoteRank(m.id));
-        frag.appendChild(btn);
+        item.querySelectorAll('.vote-score-btn').forEach(btn => {
+            btn.addEventListener('click', () => setVoteScore(numId, Number(btn.dataset.score)));
+        });
+        frag.appendChild(item);
     });
     listEl.appendChild(frag);
 
-    if (resetBtn) resetBtn.style.visibility = rankedCount > 0 ? 'visible' : 'hidden';
+    if (resetBtn) resetBtn.style.visibility = ratedCount > 0 ? 'visible' : 'hidden';
     if (nextBtn) nextBtn.disabled = !isFull;
-    if (finishBtn) finishBtn.disabled = !(isFull || (rankedCount === 0 && voteState.ballots.length > 0));
+    if (finishBtn) finishBtn.disabled = !(isFull || (ratedCount === 0 && voteState.ballots.length > 0));
 }
 
 function submitNextVoter() {
-    if (voteState.currentRanking.length !== voteState.movies.length) return;
-    voteState.ballots.push([...voteState.currentRanking]);
-    voteState.currentRanking = [];
+    if (Object.keys(voteState.currentScores).length !== voteState.movies.length) return;
+    voteState.ballots.push({ ...voteState.currentScores });
+    voteState.currentScores = {};
     renderVoteStep();
     showToast(`Vote ${voteState.ballots.length} enregistré !`);
 }
 
 function finishVoting() {
     const total = voteState.movies.length;
-    if (voteState.currentRanking.length === total) {
-        voteState.ballots.push([...voteState.currentRanking]);
-        voteState.currentRanking = [];
-    } else if (voteState.currentRanking.length > 0 || voteState.ballots.length === 0) {
+    const ratedCount = Object.keys(voteState.currentScores).length;
+    if (ratedCount === total) {
+        voteState.ballots.push({ ...voteState.currentScores });
+        voteState.currentScores = {};
+    } else if (ratedCount > 0 || voteState.ballots.length === 0) {
         return;
     }
 
     const scores = new Map();
-    const firstPlaceVotes = new Map();
+    const vetoes = new Map();
+    const loves = new Map();
     voteState.movies.forEach(m => {
-        scores.set(Number(m.id), 0);
-        firstPlaceVotes.set(Number(m.id), 0);
+        const id = Number(m.id);
+        scores.set(id, 0);
+        vetoes.set(id, 0);
+        loves.set(id, 0);
     });
 
     voteState.ballots.forEach(ballot => {
-        ballot.forEach((id, idx) => {
-            const pts = total - idx;
-            scores.set(id, (scores.get(id) || 0) + pts);
-            if (idx === 0) firstPlaceVotes.set(id, (firstPlaceVotes.get(id) || 0) + 1);
+        Object.entries(ballot).forEach(([rawId, val]) => {
+            const id = Number(rawId);
+            scores.set(id, (scores.get(id) || 0) + val);
+            if (val === -2) vetoes.set(id, (vetoes.get(id) || 0) + 1);
+            if (val === 2) loves.set(id, (loves.get(id) || 0) + 1);
         });
     });
 
     const ranked = [...voteState.movies].sort((a, b) => {
-        const diff = (scores.get(Number(b.id)) || 0) - (scores.get(Number(a.id)) || 0);
+        const idA = Number(a.id);
+        const idB = Number(b.id);
+        const diff = (scores.get(idB) || 0) - (scores.get(idA) || 0);
         if (diff !== 0) return diff;
-        const firstDiff = (firstPlaceVotes.get(Number(b.id)) || 0) - (firstPlaceVotes.get(Number(a.id)) || 0);
-        if (firstDiff !== 0) return firstDiff;
+        const vetoDiff = (vetoes.get(idA) || 0) - (vetoes.get(idB) || 0);
+        if (vetoDiff !== 0) return vetoDiff;
+        const loveDiff = (loves.get(idB) || 0) - (loves.get(idA) || 0);
+        if (loveDiff !== 0) return loveDiff;
         const ratingDiff = (b.vote_average || 0) - (a.vote_average || 0);
         if (ratingDiff !== 0) return ratingDiff;
         return a.title.localeCompare(b.title);
@@ -695,7 +724,7 @@ function finishVoting() {
                     <img src="${imgUrl}" alt="${m.title}">
                 </div>
                 <div class="podium-title">${m.title}</div>
-                <div class="podium-pts">${pts} pt${pts > 1 ? 's' : ''}</div>
+                <div class="podium-pts ${scoreToneClass(pts)}">${formatSignedScore(pts)} pt${Math.abs(pts) > 1 ? 's' : ''}</div>
                 <div class="podium-stand">#${place}</div>
             `;
             slot.querySelector('.podium-poster-wrap')?.addEventListener('click', () => {
@@ -719,7 +748,7 @@ function finishVoting() {
             row.innerHTML = `
                 <span class="vote-rank-pos">${idx + 4}</span>
                 <span class="vote-rank-title">${m.title}</span>
-                <span class="vote-rank-score">${pts} pt${pts > 1 ? 's' : ''}</span>
+                <span class="vote-rank-score ${scoreToneClass(pts)}">${formatSignedScore(pts)} pt${Math.abs(pts) > 1 ? 's' : ''}</span>
             `;
             rankingListEl.appendChild(row);
         });
@@ -1750,7 +1779,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-vote-close')?.addEventListener('click', closeVoteModal);
     document.getElementById('btn-vote-results-close')?.addEventListener('click', closeVoteModal);
     document.getElementById('btn-vote-reset')?.addEventListener('click', () => {
-        voteState.currentRanking = [];
+        voteState.currentScores = {};
         renderVoteStep();
     });
     document.getElementById('btn-vote-next')?.addEventListener('click', submitNextVoter);
